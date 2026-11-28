@@ -1,3 +1,4 @@
+import { readPortalPages } from "../../../../lib/adminPortalRead.ts";
 import { getSupabaseAdmin } from "../../../../lib/supabaseAdmin";
 import { requireAdminIdentity } from "../../../../lib/adminActionRoute.ts";
 import {
@@ -353,7 +354,24 @@ export async function POST(request: Request): Promise<Response> {
       };
     });
 
-    const expenseRecords = (expenseRes.data ?? []) as unknown as ExpenseRecord[];
+    const expenseRecords = (expenseRes.data as unknown as ExpenseRecord[])
+      .sort((a,b)=>b.occurred_on.localeCompare(a.occurred_on));
+    const receiptLabels = new Map<string,string[]>();
+    try {
+      for(let offset=0;offset<expenseRecords.length;offset+=100){
+        const ids=expenseRecords.slice(offset,offset+100).map(row=>row.id);
+        const links=await readPortalPages(admin,'document_links',q=>q
+          .eq('subject_type','business_expense').in('subject_id',ids),'document_id',
+          'document_id,subject_id,documents(title,invoice_number)');
+        for(const link of links){
+          const doc=link.documents as {title?:string;invoice_number?:string}|null;
+          if(!doc)continue;
+          const id=String(link.subject_id);
+          const label=[doc.title,doc.invoice_number].filter(Boolean).join(' / ');
+          if(label)receiptLabels.set(id,[...(receiptLabels.get(id)??[]),label]);
+        }
+      }
+    }catch{return json({error:'Belegbezeichnungen konnten nicht geladen werden.'},503);}
     const cancelled = await admin.rpc('admin_manual_cancellation_status_v1', {
       subject:'business_expense',ids:expenseRecords.map(expense=>expense.id),
     });
@@ -397,6 +415,7 @@ export async function POST(request: Request): Promise<Response> {
       expenses: expenseRecords.map(e => ({
         id: e.id,
         cancelled:cancelledIds.has(e.id),
+        receiptLabels:receiptLabels.get(e.id)??[],
         occurredOn: e.occurred_on,
         category: e.category,
         orderId: e.order_id,
@@ -417,6 +436,25 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   /* ── WRITE ─────────────────────────────────────────────────── */
+
+  if(action==="set_payment_status"){
+    if(request.headers.get('origin')!==new URL(request.url).origin)return json({error:'Ungültiger Anfrageursprung.'},403);
+    const ids=body.expenseIds;
+    if(body.confirmed!==true||!Array.isArray(ids)||ids.length<1||ids.length>50||
+      ids.some(id=>typeof id!=='string'||!UUID_RE.test(id))||new Set(ids.map(id=>id.toLowerCase())).size!==ids.length||
+      !isExpensePaymentStatus(body.paymentStatus)){
+      return json({error:'Bitte 1 bis 50 Ausgaben auswählen und die Statusänderung bestätigen.'},400);
+    }
+    const result=await admin.rpc('admin_set_expense_payment_status_v1',{
+      p_actor:gate.session.userId,p_ids:ids,p_status:body.paymentStatus,
+    });
+    if(result.error?.code==='42501')return json({error:'Für diese Aktion fehlt die Berechtigung.'},403);
+    if(result.error?.code==='55000'||result.error?.code==='P0002')
+      return json({error:'Mindestens eine Ausgabe ist geschützt, storniert oder nicht mehr vorhanden. Bitte Auswahl prüfen.'},409);
+    if(result.error||!Array.isArray(result.data)||result.data.length!==ids.length)
+      return json({error:'Die Statusänderung konnte nicht bestätigt werden.'},503);
+    return json({ok:true,expenseIds:result.data},200);
+  }
 
   if (action === "record_expense" || action === "update_expense") {
     const input = readExpenseInput(body);

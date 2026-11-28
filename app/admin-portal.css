@@ -244,3 +244,9 @@
 .portal .portal-invoice-fields[hidden]{display:none}
 
 .portal .portal-chip.portal-expense-assignment{background:#e5f5e9;color:#165b2d;border-color:#c6e5ce}
+
+.ops-expense-list { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 18px; }
+.ops.portal .ops-expense-bulk { padding: 12px; background: color-mix(in srgb, var(--plum) 5%, transparent); }
+.ops-expense-receipt-label { display: block; margin-top: 4px; }
+.ops-costs-ledger .ops-expense-edit-row > td { width: 100%; grid-column: 1 / -1; background: color-mix(in srgb, var(--plum) 5%, transparent); }
+.ops-costs-ledger .ops-expense-edit-row > td::before { content: none; }

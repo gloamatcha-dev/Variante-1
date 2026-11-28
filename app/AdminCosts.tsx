@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { AdminExpenseReceiptAssignment } from './AdminExpenseReceiptAssignment';
 import {ExpenseOrderSearch,MissingExpenseOrders} from "./AdminPortalExpenseOrder";
 import { formatCents } from "../lib/adminOrdersQuery";
@@ -103,6 +103,7 @@ type ExpenseRow = {
   createdAt: string;
   updatedAt: string | null;
   cancelled?: boolean;
+  receiptLabels?: string[];
 };
 
 type PeriodChoice = "this_month" | "last_month" | "year" | "custom";
@@ -137,6 +138,12 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialFilter==='open'?'open':'all');
 
   // ── the form ──
+  const [search,setSearch]=useState('');
+  const [page,setPage]=useState(1);
+  const [checked,setChecked]=useState<string[]>([]);
+  const [bulkStatus,setBulkStatus]=useState<ExpensePaymentStatus>('paid');
+  const [bulkNotice,setBulkNotice]=useState<{message:string;error:boolean}|null>(null);
+  const bulkLock=useRef(false);
   const [receiptPickerOpen,setReceiptPickerOpen]=useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ExpenseRow | null>(null);
@@ -254,6 +261,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
   const openEdit = (row: ExpenseRow) => {
     // Correcting a different expense is a different intent.
     submitOpRef.current = "";
+    setChecked(ids=>ids.filter(id=>id!==row.id));
     setEditing(row);
     setFDate(row.occurredOn);
     setFCategory(row.category);
@@ -267,7 +275,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
     setFVendor(row.vendor ?? "");
     setFNote(row.note ?? "");
     setFormError("");
-    setFormOpen(true);
+    setFormOpen(false);
   };
 
   const submit = async () => {
@@ -392,15 +400,51 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
     depending on which dropdown was open. The list is what the operator
     is searching; the totals are what the period is.
   */
-  const visible = expenses.filter(e =>
-    (channelFilter === "all" || e.channel === channelFilter)
-    && (statusFilter === "all" || e.paymentStatus === statusFilter));
+  const terms=search.trim().toLocaleLowerCase('de-DE').split(/\s+/).filter(Boolean);
+  const visible = expenses.filter(e => {
+    const searchable=[e.description,e.vendor,...(e.receiptLabels??[])].join(' ').toLocaleLowerCase('de-DE');
+    return (channelFilter === "all" || e.channel === channelFilter)
+      && (statusFilter === "all" || e.paymentStatus === statusFilter)
+      && terms.every(term=>searchable.includes(term));
+  });
+  const pageCount=Math.max(1,Math.ceil(visible.length/10));
+  const currentPage=Math.min(page,pageCount);
+  const pageRows=visible.slice((currentPage-1)*10,currentPage*10);
+  const currentPeriodReady=!periodError&&summary?.period.from===periodFrom&&summary.period.to===periodTo;
+  const eligible=(row:ExpenseRow)=>!row.cancelled&&row.category!=='payment_fee'&&row.id!==editing?.id;
+  const selectedIds=visible.filter(row=>eligible(row)&&checked.includes(row.id)).map(row=>row.id);
+  const resetListControls=()=>{setPage(1);setChecked([]);setBulkNotice(null);};
+
+  async function applyPaymentStatus(){
+    if(bulkLock.current||saving||!currentPeriodReady||!selectedIds.length||!window.confirm(
+      selectedIds.length+' Ausgaben auf „'+EXPENSE_PAYMENT_STATUS_LABEL[bulkStatus]+'“ setzen?'
+    ))return;
+    bulkLock.current=true;setSaving(true);setBulkNotice(null);
+    try {
+      const response=await fetch('/api/admin/costs',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'set_payment_status',expenseIds:selectedIds,paymentStatus:bulkStatus,confirmed:true}),
+      });
+      if(response.status===401){onSessionLost();return;}
+      const result=await response.json().catch(()=>null);
+      if(!response.ok||result?.ok!==true||!Array.isArray(result.expenseIds)
+        ||result.expenseIds.length!==selectedIds.length||selectedIds.some(id=>!result.expenseIds.includes(id))){
+        throw Error(result?.error??'Die Statusänderung konnte nicht bestätigt werden.');
+      }
+      setChecked([]);
+      setBulkNotice({message:selectedIds.length+' Ausgaben auf „'+EXPENSE_PAYMENT_STATUS_LABEL[bulkStatus]+'“ gesetzt.',error:false});
+      await load(periodFrom,periodTo);
+      onExpensesChanged?.();
+    }catch(error){
+      setBulkNotice({message:error instanceof Error?error.message:'Die Statusänderung konnte nicht geladen werden.',error:true});
+    }finally{bulkLock.current=false;setSaving(false);}
+  }
 
   const periodPicker = (
       <div className="ops-filter-row">
         <label>
           Zeitraum
-          <select value={choice} onChange={e => setChoice(e.target.value as PeriodChoice)}>
+          <select value={choice} disabled={saving} onChange={e => {resetListControls();setChoice(e.target.value as PeriodChoice);}}>
             <option value="this_month">Aktueller Monat</option>
             <option value="last_month">Vorheriger Monat</option>
             <option value="year">Dieses Jahr</option>
@@ -410,9 +454,9 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
         {choice === "custom" && (
           <>
             <label>Von<input type="date" value={custom.from}
-              onChange={e => setCustom(c => ({ ...c, from: e.target.value }))} /></label>
+              disabled={saving} onChange={e => {resetListControls();setCustom(c => ({ ...c, from: e.target.value }));}} /></label>
             <label>Bis<input type="date" value={custom.to}
-              onChange={e => setCustom(c => ({ ...c, to: e.target.value }))} /></label>
+              disabled={saving} onChange={e => {resetListControls();setCustom(c => ({ ...c, to: e.target.value }));}} /></label>
           </>
         )}
         {summary && <span className="ops-refresh-at">Angezeigt: {fmtDate(summary.period.from)} – {fmtDate(summary.period.to)}</span>}
@@ -427,6 +471,98 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
   </section>;
 
   const s = summary;
+  const expenseForm = (
+        <div className="ops-costs-form">
+          {editing && <h4>Ausgabe bearbeiten · {editing.description}</h4>}
+          <div className="ops-filter-row">
+            <label>Datum<input type="date" value={fDate}
+              onChange={e => setFDate(e.target.value)} /></label>
+            <label>
+              Kategorie
+              <select value={fCategory}
+                onChange={e => setFCategory(e.target.value as ExpenseCategory)}>
+                {EXPENSE_CATEGORIES.filter(c => editing?.category === 'payment_fee' || c !== "payment_fee").map(c => (
+                  <option key={c} value={c}>{EXPENSE_CATEGORY_LABEL[c]}</option>
+                ))}
+              </select>
+            </label>
+            <label>Bruttobetrag in Cent<input value={fGross} inputMode="numeric"
+              onChange={e => setFGross(e.target.value)} /></label>
+          </div>
+          <div className="ops-filter-row">
+            {/*
+              VAT IN TWO STEPS: is it known, and then how much. One field
+              left empty would put "unknown" and "zero" a keystroke apart.
+            */}
+            <label>
+              Vorsteuer
+              <select value={fVatKnown ? "known" : "unknown"}
+                onChange={e => setFVatKnown(e.target.value === "known")}>
+                <option value="unknown">unbekannt</option>
+                <option value="known">bekannt</option>
+              </select>
+            </label>
+            {fVatKnown && (
+              <label>Vorsteuer in Cent<input value={fVat} inputMode="numeric"
+                onChange={e => setFVat(e.target.value)} /></label>
+            )}
+            <label>
+              Zahlungsstatus
+              <select value={fStatus}
+                onChange={e => setFStatus(e.target.value as ExpensePaymentStatus)}>
+                {EXPENSE_PAYMENT_STATUSES.map(st => (
+                  <option key={st} value={st}>{EXPENSE_PAYMENT_STATUS_LABEL[st]}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="ops-filter-row">
+            {/*
+              THE CHANNEL IS ONLY ASKED FOR A GENERAL EXPENSE. For a direct
+              cost the writer derives it from the order, so offering a
+              dropdown would be offering a choice that gets discarded.
+            */}
+            {fCategory === "general" ? (
+              <label>
+                Kanal
+                <select value={fChannel}
+                  onChange={e => setFChannel(e.target.value as ExpenseChannel)}>
+                  {EXPENSE_CHANNELS.map(ch => (
+                    <option key={ch} value={ch}>{EXPENSE_CHANNEL_LABEL[ch]}</option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <span className="ops-note ops-costs-derived">
+                Kanal wird aus der Bestellung bestimmt (B2C oder B2B).
+              </span>
+            )}
+            {/*
+              THE ORDER FIELD APPEARS ONLY FOR A DIRECT COST, because
+              migration 071's CHECK refuses a general expense that carries
+              one.
+            */}
+            {fCategory !== "general" && (
+              <ExpenseOrderSearch value={fOrderId} onChange={setFOrderId}/>
+            )}
+            <label>Lieferant<input value={fVendor} maxLength={160}
+              onChange={e => setFVendor(e.target.value)} /></label>
+          </div>
+          <div className="ops-filter-row">
+            <label>Beschreibung<input value={fDescription} maxLength={300}
+              onChange={e => setFDescription(e.target.value)} /></label>
+            <label>Notiz<input value={fNote} maxLength={2000}
+              onChange={e => setFNote(e.target.value)} /></label>
+          </div>
+          {formError && <p className="ops-error" role="alert">{formError}</p>}
+          <div className="ops-controls">
+            {editing&&<button type="button" disabled={saving} onClick={resetForm}>Bearbeitung abbrechen</button>}
+            <button type="button" className="ops-refresh" onClick={submit} disabled={saving}>
+              {saving ? "Wird gespeichert…" : editing ? "Änderung speichern" : "Kosten speichern"}
+            </button>
+          </div>
+        </div>
+  );
   return (
     <section className="ops-panel ops-costs">
       {periodPicker}{loadNotice}
@@ -614,7 +750,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
       {/* ── KOSTEN ERFASSEN ── */}
       <div className="ops-controls">
         <button type="button" className="ops-refresh"
-          onClick={() => { resetForm(); setFormOpen(o => !o); }}>
+          disabled={saving} onClick={() => { resetForm();setReceiptPickerOpen(false);setFormOpen(o => !o); }}>
           {formOpen ? "Abbrechen" : "Kosten erfassen"}
         </button>
         <button type="button" className="ops-refresh"
@@ -631,104 +767,19 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
         }}/>}
       </details>}
 
-      {!formOpen&&formError&&<p className="ops-error" role="alert">{formError}</p>}
-      {formOpen && (
-        <div className="ops-costs-form">
-          <div className="ops-filter-row">
-            <label>Datum<input type="date" value={fDate}
-              onChange={e => setFDate(e.target.value)} /></label>
-            <label>
-              Kategorie
-              <select value={fCategory}
-                onChange={e => setFCategory(e.target.value as ExpenseCategory)}>
-                {EXPENSE_CATEGORIES.filter(c => editing?.category === 'payment_fee' || c !== "payment_fee").map(c => (
-                  <option key={c} value={c}>{EXPENSE_CATEGORY_LABEL[c]}</option>
-                ))}
-              </select>
-            </label>
-            <label>Bruttobetrag in Cent<input value={fGross} inputMode="numeric"
-              onChange={e => setFGross(e.target.value)} /></label>
-          </div>
-          <div className="ops-filter-row">
-            {/*
-              VAT IN TWO STEPS: is it known, and then how much. One field
-              left empty would put "unknown" and "zero" a keystroke apart.
-            */}
-            <label>
-              Vorsteuer
-              <select value={fVatKnown ? "known" : "unknown"}
-                onChange={e => setFVatKnown(e.target.value === "known")}>
-                <option value="unknown">unbekannt</option>
-                <option value="known">bekannt</option>
-              </select>
-            </label>
-            {fVatKnown && (
-              <label>Vorsteuer in Cent<input value={fVat} inputMode="numeric"
-                onChange={e => setFVat(e.target.value)} /></label>
-            )}
-            <label>
-              Zahlungsstatus
-              <select value={fStatus}
-                onChange={e => setFStatus(e.target.value as ExpensePaymentStatus)}>
-                {EXPENSE_PAYMENT_STATUSES.map(st => (
-                  <option key={st} value={st}>{EXPENSE_PAYMENT_STATUS_LABEL[st]}</option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="ops-filter-row">
-            {/*
-              THE CHANNEL IS ONLY ASKED FOR A GENERAL EXPENSE. For a direct
-              cost the writer derives it from the order, so offering a
-              dropdown would be offering a choice that gets discarded.
-            */}
-            {fCategory === "general" ? (
-              <label>
-                Kanal
-                <select value={fChannel}
-                  onChange={e => setFChannel(e.target.value as ExpenseChannel)}>
-                  {EXPENSE_CHANNELS.map(ch => (
-                    <option key={ch} value={ch}>{EXPENSE_CHANNEL_LABEL[ch]}</option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <span className="ops-note ops-costs-derived">
-                Kanal wird aus der Bestellung bestimmt (B2C oder B2B).
-              </span>
-            )}
-            {/*
-              THE ORDER FIELD APPEARS ONLY FOR A DIRECT COST, because
-              migration 071's CHECK refuses a general expense that carries
-              one.
-            */}
-            {fCategory !== "general" && (
-              <ExpenseOrderSearch value={fOrderId} onChange={setFOrderId}/>
-            )}
-            <label>Lieferant<input value={fVendor} maxLength={160}
-              onChange={e => setFVendor(e.target.value)} /></label>
-          </div>
-          <div className="ops-filter-row">
-            <label>Beschreibung<input value={fDescription} maxLength={300}
-              onChange={e => setFDescription(e.target.value)} /></label>
-            <label>Notiz<input value={fNote} maxLength={2000}
-              onChange={e => setFNote(e.target.value)} /></label>
-          </div>
-          {formError && <p className="ops-error" role="alert">{formError}</p>}
-          <div className="ops-controls">
-            <button type="button" className="ops-refresh" onClick={submit} disabled={saving}>
-              {saving ? "Wird gespeichert…" : editing ? "Änderung speichern" : "Kosten speichern"}
-            </button>
-          </div>
-        </div>
-      )}
+      {!formOpen&&!editing&&formError&&<p className="ops-error" role="alert">{formError}</p>}
+      {formOpen && expenseForm}
 
       {/* ── DAS KOSTENBUCH ── */}
+      <section className="ops-expense-list" aria-label="Ausgabenliste">
       <div className="ops-filter-row">
+        <label>Rechnung, Beschreibung oder Lieferant suchen
+          <input type="search" value={search} onChange={event=>{resetListControls();setSearch(event.target.value);}} disabled={saving}/>
+        </label>
         <label>
           Kanal
           <select value={channelFilter}
-            onChange={e => setChannelFilter(e.target.value as ChannelFilter)}>
+            disabled={saving} onChange={e => {resetListControls();setChannelFilter(e.target.value as ChannelFilter);}}>
             <option value="all">Alle Kanäle</option>
             {EXPENSE_CHANNELS.map(ch => (
               <option key={ch} value={ch}>{EXPENSE_CHANNEL_LABEL[ch]}</option>
@@ -738,7 +789,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
         <label>
           Zahlungsstatus
           <select value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value as StatusFilter)}>
+            disabled={saving} onChange={e => {resetListControls();setStatusFilter(e.target.value as StatusFilter);}}>
             <option value="all">Alle</option>
             {EXPENSE_PAYMENT_STATUSES.map(st => (
               <option key={st} value={st}>{EXPENSE_PAYMENT_STATUS_LABEL[st]}</option>
@@ -746,30 +797,46 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
           </select>
         </label>
         <span className="ops-refresh-at">
-          {visible.length} von {expenses.length} Positionen
+          {visible.length} gefiltert · {expenses.length} insgesamt
         </span>
       </div>
 
+      <div className="ops-controls ops-expense-bulk">
+        <span>{selectedIds.length} ausgewählt (max. 50)</span>
+        <label>Zahlungsstatus für Auswahl
+          <select value={bulkStatus} disabled={saving} onChange={event=>setBulkStatus(event.target.value as ExpensePaymentStatus)}>
+            {EXPENSE_PAYMENT_STATUSES.map(status=><option key={status} value={status}>{EXPENSE_PAYMENT_STATUS_LABEL[status]}</option>)}
+          </select>
+        </label>
+        <button type="button" disabled={!selectedIds.length||saving||!currentPeriodReady} onClick={()=>void applyPaymentStatus()}>
+          Status ändern
+        </button>
+      </div>
+      {bulkNotice&&<p role={bulkNotice.error?'alert':'status'}>{bulkNotice.message}</p>}
       <table className="ops-table ops-costs-ledger">
         <caption className="ops-count-label">Erfasste Kosten im Zeitraum</caption>
         <thead>
           <tr>
-            <th>Datum</th><th>Kategorie</th><th>Kanal</th><th>Beschreibung</th>
+            <th>Auswahl</th><th>Datum</th><th>Kategorie</th><th>Kanal</th><th>Beschreibung</th>
             <th>Bestellung</th><th>Brutto</th><th>Vorsteuer</th><th>Netto</th>
             <th>Status</th><th></th>
           </tr>
         </thead>
         <tbody>
           {visible.length === 0 ? (
-            <tr><td colSpan={10} className="ops-empty">
+            <tr><td colSpan={11} className="ops-empty">
               {expenses.length === 0
                 ? "Für diesen Zeitraum ist noch keine Kostenposition erfasst."
                 : "Keine Position passt zu diesem Filter."}
             </td></tr>
-          ) : visible.map(row => {
+          ) : pageRows.map(row => {
             const net = expenseNetCents(row);
             return (
-              <tr key={row.id}>
+              <Fragment key={row.id}>
+              <tr>
+                <td data-label="Auswahl"><input type="checkbox" aria-label={'Ausgabe auswählen: '+row.description}
+                  checked={selectedIds.includes(row.id)} disabled={saving||!currentPeriodReady||!eligible(row)||(!selectedIds.includes(row.id)&&selectedIds.length>=50)}
+                  onChange={event=>{const select=event.target.checked;setChecked(ids=>select?[...ids,row.id]:ids.filter(id=>id!==row.id));}}/></td>
                 <td data-label="Datum">{fmtDate(row.occurredOn)}</td>
                 <td data-label="Kategorie">{EXPENSE_CATEGORY_LABEL[row.category] ?? row.category}</td>
                 {/*
@@ -805,15 +872,24 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
                 </td>
                 <td data-label="">
                   <button type="button" className="ops-refresh"
-                    onClick={() => openEdit(row)} disabled={saving||row.cancelled}>Ändern</button>
+                    onClick={() => openEdit(row)} aria-expanded={editing?.id===row.id} disabled={saving||!currentPeriodReady||row.cancelled||editing?.id===row.id}>Ändern</button>
                   <button type="button" className="ops-refresh"
-                    onClick={() => void cancelExpense(row)} disabled={saving||row.cancelled||row.category==="payment_fee"}>{row.cancelled?"Storniert":"Stornieren"}</button>
+                    onClick={() => void cancelExpense(row)} disabled={saving||!currentPeriodReady||row.cancelled||row.category==="payment_fee"}>{row.cancelled?"Storniert":"Stornieren"}</button>
                 </td>
               </tr>
+              {editing?.id===row.id&&<tr className="ops-expense-edit-row"><td colSpan={11}>{expenseForm}</td></tr>}
+              </Fragment>
             );
           })}
         </tbody>
       </table>
+      <nav className="portal-pagination" aria-label="Ausgabenseiten">
+        <button type="button" disabled={currentPage<=1||saving} onClick={()=>setPage(currentPage-1)}>Zurück</button>
+        <span>Seite {currentPage} von {pageCount}</span>
+        <button type="button" disabled={currentPage>=pageCount||saving} onClick={()=>setPage(currentPage+1)}>Weiter</button>
+      </nav>
+      {editing&&!pageRows.some(row=>row.id===editing.id)&&<p>Die Ausgabe „{editing.description}“ wird auf dieser Seite nicht angezeigt. <button type="button" onClick={resetForm}>Bearbeitung abbrechen</button></p>}
+      </section>
 
       <p className="ops-note">
         Beträge sind Bruttobeträge vom Belegdokument. Netto wird nur angezeigt, wenn die
