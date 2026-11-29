@@ -188,7 +188,7 @@ test('private receipt to historical expenses and effective manual income with is
   const booked=await post(income);assert.equal(booked.status,200);
   const first=(await booked.json()).id;
   assert.equal((await post({action:'update_document',id:incomeId,title:'Rekey',issuer:'GLOA',invoiceNumber:'changed',
-    grossCents:'2500',currency:'EUR',paymentStatus:'paid'})).status,400);
+    grossCents:'2500',currency:'EUR',paymentStatus:'paid'})).status,409);
   assert.equal((await post(income)).status,400);
   assert.equal((await post({...income,action:'correct_income',previousId:first,occurredOn:'2020-05-01'})).status,200);
   assert.equal((await post({...income,action:'correct_income',previousId:first})).status,409);
@@ -235,7 +235,7 @@ test('private receipt to historical expenses and effective manual income with is
   for(const protectedId of [linked,documentId,incomeId,invoiced,payout])assert.equal((await post(cleanup(protectedId))).status,409);
   beforeRemove=async()=>{
     assert.equal((await post({...link,documentId:id,entityId:expense})).status,400);
-    assert.equal((await post({action:'update_document',id,title:'Changed during deletion'})).status,400);
+    assert.equal((await post({action:'update_document',id,title:'Changed during deletion'})).status,409);
     assert.match(sql(`insert into creator_payout_events values('${id}');`).stderr,/document_cleanup_pending/);
     assert.match(sql(`insert into gloa_invoice_register values('${id}');`).stderr,/document_cleanup_pending/);
   };

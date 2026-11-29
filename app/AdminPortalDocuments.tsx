@@ -92,11 +92,14 @@ export function AdminPortalDocuments(){
   const cleanupPending=Boolean(selected?.cleanup_operation_id);
   const cleanupDocument=docs.find(row=>row.id===cleanupId);
   const cleanupBlock=(row:PortalRow)=>{
-    if(links.some(link=>link.document_id===row.id))return 'Der Beleg ist mit einem Geschäftsvorgang oder einer Buchung verknüpft.';
+    if(links.some(link=>link.document_id===row.id&&link.subject_type!=='business_expense'))
+      return 'Der Beleg ist mit einem geschützten Geschäftsvorgang oder einer Finanzbuchung verknüpft.';
+    if(row.external_reference||row.payment_status&&row.payment_status!=='unpaid')
+      return 'Das Dokument enthält einen geschützten Zahlungs- oder Geschäftsnachweis.';
     const reasons:string[]=[];
     if(row.kind!=='other'&&row.kind!=='expense_receipt')reasons.push('Geschützte Belegart');
     if(row.kind!=='expense_receipt'&&row.currency!=null)reasons.push('Währung gespeichert');
-    if(['external_reference','issued_on','issuer','invoice_number','gross_cents','net_cents','tax_cents','payment_status','note']
+    if(row.kind!=='expense_receipt'&&['issued_on','issuer','invoice_number','gross_cents','net_cents','tax_cents','payment_status','note']
       .some(field=>row[field]!=null))reasons.push('Weitere Belegdaten gespeichert');
     if(reasons.length)return reasons.join('. ')+'. Die Herkunft als aufbewahrungsfreier Testbeleg oder Entwurf ist nicht nachgewiesen.';
     if(typeof row.file_sha256!=='string'||!['pdf','jpg','png'].some(ext=>row.storage_path===`${row.id}/original.${ext}`))
@@ -402,7 +405,7 @@ export function AdminPortalDocuments(){
         {filtered.length} von {docs.length} Dokumenten · {range?.ok?`${date(range.period.from)} – ${date(range.period.to)}`:range?'Zeitraum ungültig':documentPeriods[filters.period]}
         {filters.sort.startsWith('gross_')&&' · Beträge je Währung sortiert'}
       </p>
-      <BusinessTable rows={visibleDocs} empty="Keine Dokumente für diese Auswahl." onOpen={row=>{setMetadataError('');setSelectedId(String(row.id));}} columns={[
+      <BusinessTable rows={visibleDocs} empty="Keine Dokumente für diese Auswahl." onOpen={row=>{setMetadataError('');setSelectedId(String(row.id));}} rowActions={deleteButton} columns={[
         {key:'title',title:'Dokument'},{key:'kind',title:'Dokumentart',render:r=>invoiceTypes[String(r.id)]==='invoice'?'Ausgangsrechnung':invoiceTypes[String(r.id)]==='correction'?'Rechnungskorrektur':documentKinds[String(r.kind)]??label(r.kind)},
         {key:'issued_on',title:'Datum',render:r=>date(r.issued_on)},{key:'issuer',title:'Aussteller'},
         {key:'invoice_number',title:'Belegnr.'},
@@ -438,27 +441,28 @@ export function AdminPortalDocuments(){
         const id=String(cleanupDocument.id);
         deleting.current=true;setBusy(true);setCleanupError('');
         try{
-          await portalRequest(endpoint,{action:'cleanup_document',id,confirmed:true,
-            resume:Boolean(cleanupDocument.cleanup_operation_id),disposition:requiresOriginalReview?'synthetic':values.get('disposition'),
+          const result=await portalRequest(endpoint,{action:'cleanup_document',id,confirmed:true,
+            resume:Boolean(cleanupDocument.cleanup_operation_id),disposition:values.get('disposition'),
             originalReviewed:requiresOriginalReview&&values.get('originalReviewed')==='yes',review:values.get('review')});
           setRemovedIds(ids=>[...ids,id]);
           setSelectedId(current=>current===id?null:current);
-          setCleanupId(null);setNotice('Datei und Beleg wurden gelöscht.');
+          setCleanupId(null);setNotice(result?.expenseRemoved===true?'Datei, Beleg und daraus erzeugte Ausgabenbuchung wurden gelöscht.':'Datei und Beleg wurden gelöscht.');
         }catch(error){
           setCleanupError(error instanceof Error?error.message:'Löschung konnte nicht bestätigt werden.');
         }finally{deleting.current=false;setBusy(false);refresh();}
       }}>
-        <p>{cleanupDocument.cleanup_operation_id?'Die begonnene Löschung wird fortgesetzt.':'Datei und Beleg werden unwiderruflich entfernt. Die Löschung setzt einen nachweislich aufbewahrungsfreien Beleg voraus.'}</p>
+        <p>{cleanupDocument.cleanup_operation_id?'Die begonnene Löschung wird fortgesetzt.':'Möchtest du dieses Dokument endgültig löschen? Die ausschließlich daraus erzeugte Ausgabenbuchung und zugehörige Verknüpfungen werden ebenfalls entfernt. Diese Aktion kann nicht rückgängig gemacht werden.'}</p>
         {cleanupError&&<p role="alert">{cleanupError}</p>}
         {!cleanupDocument.cleanup_operation_id&&<>
-          {requiresOriginalReview?<>
+          {requiresOriginalReview&&<>
             <button type="button" disabled={busy} onClick={()=>void download(String(cleanupDocument.id),true)}>Original zur Prüfung herunterladen</button>
             <label><input name="originalReviewed" type="checkbox" value="yes" required disabled={reviewedOriginalId!==cleanupDocument.id}/>
-              Ich habe das Original geprüft. Es ist rein synthetisch und muss nicht aufbewahrt werden.</label>
-          </>:<label>Nachgewiesene Herkunft<select name="disposition" required defaultValue="">
+              Ich habe das Original geprüft. Das Dokument muss nicht aufbewahrt werden.</label>
+          </>}
+          <label>Nachgewiesene Herkunft<select name="disposition" required defaultValue="">
             <option value="">Bitte wählen</option><option value="synthetic">Synthetischer Testbeleg</option>
             <option value="draft">Verwerfbarer Entwurf</option>
-          </select></label>}
+          </select></label>
           <label>Nachweis zur Herkunft und Aufbewahrungsfreiheit<textarea name="review" required minLength={15} maxLength={requiresOriginalReview?400:450}/></label>
         </>}
         <div className="portal-document-delete-actions">

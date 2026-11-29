@@ -210,7 +210,7 @@ export async function POST(request:Request) {
         if(!classification||proof.length<15||proof.length>450)
           return json({error:'Herkunft und Aufbewahrungsfreiheit des Belegs belegen.'},409);
         review=classification+' | '+proof;
-        if(input.disposition==='synthetic'&&input.originalReviewed===true){
+        if(input.originalReviewed===true){
           if(proof.length>400)return json({error:'Nachweis auf höchstens 400 Zeichen kürzen.'},400);
           const original=await admin.from('documents').select('storage_path,file_sha256,kind').eq('id',input.id).maybeSingle();
           if(original.error)return json({error:'Original konnte nicht geprüft werden.'},503);
@@ -223,7 +223,7 @@ export async function POST(request:Request) {
             if(stored.error||!stored.data||stored.data.size>fileLimit||
                createHash('sha256').update(Buffer.from(await stored.data.arrayBuffer())).digest('hex')!==checksum)
               return json({error:'Integrität des Originals konnte nicht bestätigt werden.'},409);
-            review='synthetic-original:'+checksum+' | '+proof;
+            review=(input.disposition==='synthetic'?'synthetic-original:':'draft-original:')+checksum+' | '+proof;
           }
         }
       }
@@ -236,7 +236,17 @@ export async function POST(request:Request) {
         const started=await cleanup('start');
         if(started.error){
           if(started.error.code==='42501')return json({error:'Nur der Owner darf Dokumente löschen.'},403);
-          if(['55000','22023','P0002'].includes(started.error.code))return json({error:'Dokument ist nicht zur Löschung freigegeben.'},409);
+          const reasons:Record<string,string>={
+            document_cleanup_protected_evidence:'Das Dokument ist ein geschützter Rechnungs-, Zahlungs- oder Geschäftsnachweis.',
+            document_cleanup_original_unverified:'Das private Original ist nicht eindeutig nachgewiesen.',
+            document_cleanup_expense_origin_unknown:'Die verknüpfte Ausgabe ist eigenständig oder ihre ausschließliche Entstehung aus diesem Beleg ist nicht nachgewiesen.',
+            document_cleanup_expense_shared:'Die Ausgabenbuchung hat weitere Belege oder keine eindeutige Verknüpfung.',
+            document_cleanup_expense_protected:'Die Ausgabenbuchung ist bearbeitet, bezahlt, storniert oder mit einem anderen Geschäftsvorgang verknüpft.',
+            document_cleanup_period_protected:'Der Kostenmonat ist bestätigt oder der Finanzzeitraum geschlossen.',
+            document_cleanup_review_required:'Original, Herkunft und Aufbewahrungsfreiheit müssen nachgewiesen sein.',
+          };
+          if(['55000','22023','P0002'].includes(started.error.code))
+            return json({error:reasons[started.error.message]??'Dokument ist nicht zur Löschung freigegeben.'},409);
           return pending();
         }
         const path=started.data?.path;
@@ -253,7 +263,7 @@ export async function POST(request:Request) {
         const finished=await cleanup('finish');
         if(finished.error)await cleanup('failed');
         if(finished.error||finished.data?.completed!==true)return pending();
-        return json({ok:true});
+        return json({ok:true,expenseRemoved:finished.data.expense_removed===true});
       }catch{
         if(operation)await Promise.resolve().then(()=>cleanup('failed')).catch(()=>{});
         return pending();

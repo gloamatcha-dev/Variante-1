@@ -55,7 +55,7 @@ function open(app){
 test('cancel keeps the document; confirm removes it from stale list and closes its details',async()=>{
   const app=portal();
   const table=()=>find(app.render(),byType(BusinessTable));
-  assert.equal(table().props.rowActions,undefined);
+  assert.ok(table().props.rowActions(app.row));
   open(app);
   deleteAction(app).props.onClick();
   const dialog=()=>find(app.render(),byType('dialog'));
@@ -78,18 +78,18 @@ test('viewer has no delete action and a linked document has no confirmation form
   const viewer=portal(false);
   open(viewer);
   assert.equal(deleteAction(viewer),undefined);
+  assert.equal(find(viewer.render(),byType(BusinessTable)).props.rowActions(viewer.row),false);
   const owner=portal(true,[{document_id:'fixture',subject_type:'financial_event'}]);
   open(owner);
   deleteAction(owner).props.onClick();
   const dialog=find(owner.render(),byType('dialog'));
-  assert.match(find(dialog,byType('p')).props.children,/Buchung verkn/);
+  assert.match(find(dialog,byType('p')).props.children,/Finanzbuchung verkn/);
   assert.equal(find(dialog,byType('form')),undefined);
 });
 
 test('an expense receipt requires original review and a reason even with currency present',()=>{
-  const app=portal(true,[],{kind:'expense_receipt',currency:'EUR'});
-  open(app);
-  deleteAction(app).props.onClick();
+  const app=portal(true,[{document_id:'fixture',subject_type:'business_expense'}],{kind:'expense_receipt',currency:'EUR',gross_cents:11900});
+  find(app.render(),byType(BusinessTable)).props.rowActions(app.row).props.onClick();
   const dialog=find(app.render(),byType('dialog'));
   assert.equal(dialog.props.className,'portal-document-delete-dialog');
   assert.ok(find(dialog,node=>typeof node.props?.children==='string'&&node.props.children.startsWith('Original zur')));
