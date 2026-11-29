@@ -911,6 +911,8 @@ function ExpenseCostOverview({rows,incomplete,category,onCategoryChange}:{
   const general=filtered.filter(row=>row.category==='general');
   const direct=filtered.filter(row=>row.category!=='general');
   const knownVat=filtered.filter(row=>row.vatCents!==null);
+  const paid=filtered.filter(row=>row.paymentStatus==='paid');
+  const open=filtered.filter(row=>row.paymentStatus==='open');
   const gross=(entries:ExpenseRow[])=>entries.reduce((sum,row)=>sum+row.grossCents,0);
   const show=(entries:ExpenseRow[])=>entries.length?formatCents(gross(entries)):'Keine Positionen';
   const categories=EXPENSE_CATEGORIES.map(key=>[EXPENSE_CATEGORY_LABEL[key],filtered.filter(row=>row.category===key)] as const);
@@ -943,12 +945,15 @@ function ExpenseCostOverview({rows,incomplete,category,onCategoryChange}:{
     <p className="portal-note">Gespeicherte Beträge zur aktuellen Auswahl. Suche, Zeitraum, Kanal und Zahlungsstatus gelten auch hier.</p>
     <dl className="portal-metrics">
       <div><dt>Gesamtausgaben brutto</dt><dd>{show(filtered)}</dd></div>
+      <div><dt>Als bezahlt erfasst</dt><dd>{show(paid)}</dd></div>
+      <div><dt>Offene Ausgaben</dt><dd>{show(open)}</dd></div>
       <div><dt>Allgemeine Kosten</dt><dd>{show(general)}</dd></div>
       <div><dt>Direkte Kosten</dt><dd>{show(direct)}</dd></div>
-      <div><dt>Erfasste Vorsteuer</dt><dd>{knownVat.length?formatCents(knownVat.reduce((sum,row)=>sum+(row.vatCents??0),0)):'Unbekannt'}</dd></div>
+      <div><dt>Erfasste Steuerbeträge</dt><dd>{knownVat.length?formatCents(knownVat.reduce((sum,row)=>sum+(row.vatCents??0),0)):'Unbekannt'}</dd></div>
     </dl>
     {incomplete&&<p className="portal-note">Die Kostenerfassung für den Zeitraum ist unvollständig. Die Summen zeigen ausschließlich erfasste Positionen.</p>}
-    {knownVat.length<filtered.length&&<p className="portal-note">Für {filtered.length-knownVat.length} Positionen ist die Vorsteuer unbekannt. Angezeigt wird die Summe der gespeicherten Steuerbeträge.</p>}
+    {knownVat.length<filtered.length&&<p className="portal-note">Bei {filtered.length-knownVat.length} Positionen fehlen Steuer- und damit auch Nettoangaben. Die Steuerangabe ist eine erfasste Teilsumme.</p>}
+    {paid.length+open.length<filtered.length&&<p className="portal-note">Bei {filtered.length-paid.length-open.length} Positionen fehlt ein eindeutiger Zahlungsstatus.</p>}
     {filtered.length?<div className="ops-expense-analysis-groups">
       <section><h4>Nach Kostenkategorie</h4>{summaryRows(categories)}</section>
       <section><h4>Nach Monat</h4>{summaryRows([...byMonth.entries()].sort(([a],[b])=>b.localeCompare(a))

@@ -90,6 +90,7 @@ export async function readFinanceSummary(admin: SupabaseClient, period: ReturnTy
   const cashVerified=sync.verified&&cashCoverage.verified&&Date.parse(String(cash?.cash_to))<=Date.parse(String(sync.asOf));
   const incompleteScopedRead=scope!=='all'&&(!basis.sourceCoverage?.complete||!sync.verified);
   const monitoredSummary={...summary,
+    recordedIncomeCents:summary.incomeCents,recordedRefundCents:summary.refundCents,
     incomeCents:incompleteScopedRead&&!events.some(row=>row.direction==='inflow')?null:summary.incomeCents,
     refundCents:incompleteScopedRead&&!events.some(row=>row.kind==='refund')?null:summary.refundCents,
     ledgerPeriod:period,stripeSync:{...sync.status,verified:sync.verified,stale:sync.stale,asOf:sync.asOf,
@@ -106,5 +107,7 @@ export async function readFinanceSummary(admin: SupabaseClient, period: ReturnTy
   }
   const missingFulfilments = basis.subjects.filter(subject =>
     !costCompleteness([subject], basis.coverage, [], []).directComplete);
-  return { basis, events:filtered, historicalTestCoverage, summary:monitoredSummary, missingFulfilments };
+  const historicTestCostGaps=missingFulfilments.filter(subject=>
+    isHistoricalShopTest(subject.kind,subject.id)||isHistoricalShopTest('order',subject.order_id)).length;
+  return { basis, events:filtered, historicalTestCoverage, summary:monitoredSummary, missingFulfilments, historicTestCostGaps };
 }

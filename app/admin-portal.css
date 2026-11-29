@@ -311,6 +311,31 @@
 }
 
 .finance-period-range, .finance-last-sync { font-size: .78rem; color: var(--admin-muted, inherit); }
+@media (min-width: 1024px) {
+  .finance-workbench { min-width: 0; font-family: var(--font-sans, Arial), Arial, sans-serif; }
+  .ops.portal .finance-workbench .finance-common-filters { display: flex; align-items: end; gap: 12px; margin: 0 0 12px; }
+  .finance-workbench .finance-common-filters .portal-period { margin: 0; }
+  .finance-workbench .finance-document-actions { display: flex; gap: 8px; }
+  .finance-workbench :is(.portal-controls,.finance-dashboard-toolbar,.portal-section-head) { gap: 10px 14px; align-items: end; }
+  .finance-workbench .finance-dashboard-toolbar { padding: 10px 12px; background: #f5ebe2; border-radius: 6px; }
+  .finance-workbench .finance-dashboard-cards dd.finance-unavailable { font-size: 15px; line-height: 1.35; overflow-wrap: normal; }
+  .finance-workbench .finance-sync-line { margin-left: 0; }
+  .finance-workbench .portal-table-wrap { max-width: 100%; overflow-x: auto; }
+  .finance-workbench .portal-table :is(th,td) { padding: 8px 10px; overflow-wrap: anywhere; }
+  .finance-workbench .portal-table [data-numeric="true"] { text-align: right; white-space: nowrap; }
+  .finance-workbench .portal-table th, .finance-workbench .portal-table td:is([data-label="Details"],[data-label="Datum"],[data-label="Belegnr."]),
+  .finance-workbench .portal-table button { white-space: nowrap; overflow-wrap: normal; }
+  .ops.admin-workspace .finance-workbench .portal-metrics > div { background: #fff; border-color: var(--line); padding: 10px 12px; }
+  .ops.admin-workspace .finance-workbench .portal-metrics dd { font-size: 21px; }
+  .finance-workbench .ops-expense-analysis .portal-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .finance-workbench .finance-journal-sync { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: baseline; margin-bottom: 12px; }
+  .finance-workbench .finance-journal-sync details[open] { flex-basis: 100%; }
+  .finance-workbench .finance-journal .finance-dashboard-facts { margin: 12px 0 16px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; }
+  .finance-workbench .finance-action-list { display: grid; gap: 8px; padding-inline-start: 20px; }
+  .finance-workbench .finance-action-list button { margin-inline-start: 10px; color: #1746d1; }
+  .finance-workbench .finance-export { align-self: end; }
+  .finance-workbench .finance-quality-grid summary { margin-top: 8px; }
+}
 @media (min-width: 1200px) {
   .finance-dashboard-toolbar .finance-period-range { align-self: end; padding-block: 9px; }
   .finance-dashboard-cards { row-gap: 6px; }

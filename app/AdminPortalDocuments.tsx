@@ -31,10 +31,19 @@ function MetadataFields({row}:{row?:PortalRow}) {
   </>;
 }
 
+const documentKinds:Record<string,string>={
+  expense_receipt:'Eingangsrechnung / Ausgabenbeleg',
+  gloa_invoice:'Ausgangsrechnung / Rechnungskorrektur',
+  stripe_receipt:'Stripe-Zahlungsnachweis',
+  b2b_document:'B2B-Dokument',
+  other:'Sonstiges Dokument',
+};
+
 export function AdminPortalDocuments(){
   const {data,error,refresh}=usePortalRead('/api/admin/documents',{action:'list'});
   const [selectedId,setSelectedId]=useState<string|null>(null),[form,setForm]=useState(false);
   const [notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+  const [kindFilter,setKindFilter]=useState('all');
   const [metadataError,setMetadataError]=useState('');
   const extractedFields=useRef<Record<string,string>>({});
   const [ocrReview,setOcrReview]=useState<ReturnType<typeof reviewDocumentPages>|null>(null);
@@ -226,10 +235,10 @@ export function AdminPortalDocuments(){
     });
   }
   return <>
-    <div className="portal-section-head"><h2>Private Geschäftsdokumente</h2>
+    <div className="portal-section-head"><h2>Private Geschäftsdokumente</h2><div className="finance-document-actions">
       <button type="button" onClick={refresh}>Aktualisieren</button>
       <button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>
-    </div>
+    </div></div>
     {notice&&<p role="status">{notice}</p>}
     {form&&<form className="portal-form admin-data-card" aria-label="Rechnung oder Dokument hochladen" onInput={event=>{
       const confirmation=event.currentTarget.elements.namedItem('confirmed');
@@ -330,16 +339,26 @@ export function AdminPortalDocuments(){
       </div>
     </form>}
     <ReadState data={data} error={error} retry={refresh}>
-      <BusinessTable rows={docs} onOpen={row=>{setMetadataError('');setSelectedId(String(row.id));}} rowActions={deleteButton} columns={[
-        {key:'title',title:'Dokument'},{key:'kind',title:'Art',render:r=>label(r.kind)},
-        {key:'issued_on',title:'Rechnungsdatum',render:r=>date(r.issued_on)},{key:'issuer',title:'Aussteller'},
-                {key:'invoice_number',title:'Rechnungsnummer'},
+      <div className="portal-controls finance-common-filters"><label>Dokumentart<select value={kindFilter} onChange={event=>setKindFilter(event.target.value)}>
+        <option value="all">Alle Dokumente</option>
+        {Object.entries(documentKinds).map(([value,title])=><option key={value} value={value}>{title}</option>)}
+      </select></label></div>
+      <BusinessTable key={kindFilter} rows={docs.filter(row=>kindFilter==='all'||row.kind===kindFilter)} onOpen={row=>{setMetadataError('');setSelectedId(String(row.id));}} rowActions={deleteButton} columns={[
+        {key:'title',title:'Dokument'},{key:'kind',title:'Dokumentart',render:r=>documentKinds[String(r.kind)]??label(r.kind)},
+        {key:'issued_on',title:'Datum',render:r=>date(r.issued_on)},{key:'issuer',title:'Aussteller'},
+        {key:'invoice_number',title:'Belegnr.'},
         {key:'net_cents',title:'Netto',render:r=>documentAmount(r.net_cents,r.currency)},
-        {key:'tax_cents',title:'Umsatzsteuer',render:r=>documentAmount(r.tax_cents,r.currency)},
+        {key:'tax_cents',title:'Steuer',render:r=>documentAmount(r.tax_cents,r.currency)},
         {key:'gross_cents',title:'Brutto',render:r=>documentAmount(r.gross_cents,r.currency)},
+        {key:'completion',title:'Belegdaten',render:r=>{
+          if(r.kind!=='expense_receipt'&&r.kind!=='gloa_invoice')return '—';
+          const missing=[['issued_on','Datum'],['net_cents','Netto'],['tax_cents','Steuer'],['gross_cents','Brutto']]
+            .filter(([field])=>r[field]==null||r[field]==='').map(([,title])=>title);
+          return missing.length?`Fehlt: ${missing.join(', ')}`:'Datum und Beträge erfasst';
+        }},
         {key:'expense_assignment',title:'Ausgabenbuchung',render:r=>expenseDocumentIds.has(r.id)
           ? <span className="portal-chip portal-expense-assignment">Bereits zugeordnet</span>
-          : r.kind==='expense_receipt' ? 'Keine Ausgabenverknüpfung' : '—'},
+          : r.kind==='expense_receipt' ? 'Nicht zugeordnet' : '—'},
       ]}/>
     </ReadState>
     {cleanupDocument&&data?.canCleanup===true&&<dialog className="portal-document-delete-dialog" ref={dialog=>{if(dialog&&!dialog.open)dialog.showModal();}}

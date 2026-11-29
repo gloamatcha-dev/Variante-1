@@ -40,7 +40,7 @@ test('Berlin month and year boundaries and all-history date range retain older a
   };
   const month = { from: '2024-09-01', to: '2024-10-01' };
   const september = await readExpenseEvidence(db, month, expenses, false);
-  assert.deepEqual(september.receipts, { count: 2, linked: 1, excludedCurrency: 1, netCents: 4263, taxCents: 810, grossCents: 5073, missing: [0, 0, 0] });
+  assert.deepEqual(september.receipts, { count: 2, linked: 1, excludedCurrency: 1, netCents: 4263, taxCents: 810, grossCents: 5073, missing: [0, 0, 0],missingAmounts:0 });
   assert.equal(september.expenses.grossCents, 7073);
   assert.equal(september.paid.grossCents, 2000);
   assert.equal(september.open.grossCents, 5073);

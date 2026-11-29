@@ -8,7 +8,25 @@ import { guardGlobalFinanceSummary } from '../lib/globalFinanceSync.ts';
 import { AdminStripeTreasury } from './AdminStripeTreasury';
 import { useGlobalStripeSync } from './AdminGlobalStripeSync';
 import type { FinanceNavigate } from './AdminStripeReference';
-import { BusinessTable, ReadState, usePortalRead } from './AdminPortalShared';
+import { BusinessTable, Period, ReadState, usePortalRead } from './AdminPortalShared';
+
+function FinancePeriodComparison({scope}:{scope:unknown}){
+  const [period,setPeriod]=useState<PortalRow>({period:'last_month'});
+  const {data,error,refresh}=usePortalRead('/api/admin/finance',{...period,dataScope:scope,action:'summary',overview:true});
+  const summary=data?.summary as PortalRow|undefined;
+  const evidence=data?.expenseEvidence as Awaited<ReturnType<typeof readExpenseEvidence>>|undefined;
+  const range=data?.period as PortalRow|undefined;
+  return <><Period value={period} onChange={setPeriod} allowAll/>
+    <ReadState data={data} error={error} retry={refresh}>
+      {range&&<p>Vergleichszeitraum ab {date(range.from)} bis vor {date(range.to)}.</p>}
+      <Metrics items={[
+        ['Erfasste Eingänge',summary?.recordedIncomeCents],['Erfasste Rückerstattungen',summary?.recordedRefundCents],
+        ['Erfasste Betriebsausgaben',evidence?.expenses.grossCents],['Transaktionsgebühren',summary?.providerFeeCents],
+      ]}/>
+      <p className="portal-note">Erfasste Beträge für den Vergleich. Die vollständige Abdeckung wird separat geprüft.</p>
+    </ReadState>
+  </>;
+}
 
 function Metrics({ items }: { items: [string, unknown][] }) {
   return <dl className="portal-metrics finance-metrics">{items.map(([title, value]) =>
@@ -22,6 +40,7 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
   const query = { ...period, overview: true };
   const { data, error, refresh } = usePortalRead('/api/admin/finance', { ...query, action: 'summary' });
   const [treasuryRevision,setTreasuryRevision]=useState(0);
+  const [compare,setCompare]=useState(false);
   const globalSync = useGlobalStripeSync();
   const syncConfirmed = !globalSync || (!globalSync.error && globalSync.status?.verified === true);
   const summary = guardGlobalFinanceSummary((data?.summary ?? null) as PortalRow | null,syncConfirmed);
@@ -44,8 +63,8 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
     <ReadState data={data} error={error} retry={refresh}>
       {range && <p className="portal-note">Zeitraum ab {date(range.from)} bis vor {date(range.to)}. Forderungen und Guthaben zeigen den aktuellen Stand.</p>}
       {reports?<section className="admin-data-card admin-finance-section">
-        <h3>Zahlungseingänge und Erstattungen</h3>
-        <Metrics items={[[ 'Zahlungseingänge brutto', summary?.incomeCents ], [ 'Erstattungen brutto', summary?.refundCents ], [ 'Erfasste Stripe-Gebühren', summary?.providerFeeCents ]]}/>
+        <h3>Einnahmen, Rückerstattungen und Gebühren</h3>
+        <Metrics items={[[ 'Erfasste Zahlungseingänge', summary?.recordedIncomeCents??summary?.incomeCents ], [ 'Erfasste Rückerstattungen', summary?.recordedRefundCents??summary?.refundCents ], [ 'Transaktionsgebühren', summary?.providerFeeCents ]]}/>
         <p className="portal-note">{source?.complete===true&&sync?.verified===true&&syncConfirmed
           ? 'Der Zahlungsabgleich ist für den gewählten Zeitraum bestätigt.'
           : 'Erfasste Journalbeträge. Die Vollständigkeit für den gewählten Zeitraum ist nicht bestätigt.'}</p>
@@ -115,8 +134,12 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
         {summary?.resultComplete===true?<Metrics items={[[ 'Betriebliches Ergebnis auf Bruttobasis', summary.resultCents ]]}/>
           :<p>{summary?.contributionComplete===true?'Betriebliches Ergebnis nicht berechenbar.':'Deckungsbeitrag und betriebliches Ergebnis nicht berechenbar.'} Die erforderlichen Nachweise sind unvollständig.</p>}
       </section>
+      {reports&&<details className="admin-data-card admin-finance-section" onToggle={event=>setCompare(event.currentTarget.open)}>
+        <summary>Weiteren Zeitraum zum Vergleich anzeigen</summary>
+        {compare&&<FinancePeriodComparison scope={period.dataScope}/>}
+      </details>}
       <details className="admin-data-card admin-finance-section">
-        <summary>Datenqualität und fehlende Nachweise</summary>
+        <summary>Finanzprüfung</summary>
         {source?.status==='checked'?<>
           <h3>Lokale Belege im Berichtszeitraum</h3>
           <p>Fehlende oder summenabweichende Zahlungseingänge: {String(source.missingPayments)}. Fehlende Erstattungen zu gespeicherten Snapshots: {String(source.missingRefunds)}. Weitere Widersprüche: {String(source.conflicts)}.</p>

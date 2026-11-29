@@ -5,7 +5,7 @@ import { getSupabaseAdmin } from "../../../../lib/supabaseAdmin";
 import { requireAdminIdentity } from "../../../../lib/adminActionRoute.ts";
 import { financeTreasuryRead, readAdminStripeTreasury } from '../../../../lib/adminStripeTreasury.ts';
 import { readManualB2bReceivables } from "../../../../lib/adminManualB2bReceivables.ts";
-import { uuid } from "../../../../lib/adminPortalModel.ts";
+import { financeReference, label, uuid } from "../../../../lib/adminPortalModel.ts";
 import { readPortalPages } from "../../../../lib/adminPortalRead.ts";
 import { historicalShopTestLabel, matchesFinanceDataScope } from "../../../../lib/historicalShopTests.ts";
 
@@ -15,7 +15,21 @@ function json(body: unknown, status: number): Response {
   return Response.json(body, { status });
 }
 
-const PAGE_CAP = 200;
+const PAGE_CAP = 10;
+
+function journalAmounts(rows: Record<string, unknown>[], direction:string) {
+  if(rows.some(row=>row.direction!=='inflow'&&row.direction!=='outflow'))return null;
+  const totals=new Map<string,number>();
+  for(const row of rows){
+    if(row.direction!==direction)continue;
+    const {currency,gross_cents:cents}=row;
+    if(typeof currency!=='string'||!/^[A-Z]{3}$/i.test(currency)||typeof cents!=='number'||!Number.isSafeInteger(cents))return null;
+    const key=currency.toUpperCase(), next=(totals.get(key)??0)+cents;
+    if(!Number.isSafeInteger(next))return null;
+    totals.set(key,next);
+  }
+  return [...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,amount])=>({currency,amount}));
+}
 
 export async function POST(request: Request): Promise<Response> {
   const gate = await requireAdminIdentity(request, "read_sensitive");
@@ -38,6 +52,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const raw = body as Record<string, unknown>;
   const { action } = raw;
+  const journalExport=action==='export'&&raw.journal===true;
   const scope = raw.dataScope === 'business' || raw.dataScope === 'test' ? raw.dataScope : 'all';
   if(action==='cancel_manual_income'){
     const write=await requireAdminIdentity(request,'write');
@@ -55,7 +70,7 @@ export async function POST(request: Request): Promise<Response> {
   try { period = portalPeriod(raw); } catch { return json({error:"Bitte einen gültigen Zeitraum wählen."},400); }
   try {
     const overview = raw.overview === true;
-    if (raw.period === 'all' && (action === 'summary' || action === 'export')) {
+    if (raw.period === 'all' && (action === 'summary' || (action === 'export'&&!journalExport))) {
       period = await readFinanceHistoryRange(admin, period);
     }
     if (action === 'stripe_reference') {
@@ -118,8 +133,8 @@ export async function POST(request: Request): Promise<Response> {
       if(result.error||!result.data)return json({error:'Syncdetails vorübergehend nicht verfügbar.'},503);
       return json({ok:true,...result.data},200);
     }
-    if (action === "summary" || action === "export" || action === "missing_costs") {
-      const {basis,events,summary,historicalTestCoverage,missingFulfilments:missing}=await readFinanceSummary(admin,period,scope);
+    if (action === "summary" || (action === "export"&&!journalExport) || action === "missing_costs") {
+      const {basis,events,summary,historicalTestCoverage,missingFulfilments:missing,historicTestCostGaps}=await readFinanceSummary(admin,period,scope);
       const {expenses}=basis;
       if(action==='missing_costs'){
         return json({ok:true,orders:missing.filter((s:Record<string,unknown>)=>s.kind==='order').map((s:Record<string,unknown>)=>({order_id:s.id,orders:{order_number:s.reference}})),fulfilments:missing,period},200);
@@ -128,51 +143,46 @@ export async function POST(request: Request): Promise<Response> {
         ? await readExpenseEvidence(admin, period, expenses, raw.period === 'all').catch(() => null)
         : undefined;
       const obligations=await admin.from("creator_commissions").select("id",{count:"exact",head:true}).eq("kind","earned").in("payout_state",["pending","eligible","held"]);
-      return json({ok:true,period,summary,historicalTestCoverage,expenseEvidence,creatorObligations:obligations.error?null:obligations.count,undatedEvents:basis.undatedEvents,...(action==="export"?{events:events.map(row=>({...row,historical_shop_test:historicalShopTestLabel(row)})),expenses}:{})},200);
+      return json({ok:true,period,summary,historicalTestCoverage,expenseEvidence,costGaps:overview&&missing?{total:missing.length,historicalTests:historicTestCostGaps}:undefined,creatorObligations:obligations.error?null:obligations.count,undatedEvents:basis.undatedEvents,...(action==="export"?{events:events.map(row=>({...row,historical_shop_test:historicalShopTestLabel(row)})),expenses}:{})},200);
     }
-    if(action === "list" || action === undefined) {
+    if(action === "list" || action === undefined || journalExport) {
       const page = typeof raw.page === "number" && Number.isSafeInteger(raw.page) ? Math.max(1,raw.page) : 1;
       const columns="*, orders(order_number,customer_snapshot)";
       const filter=(source:ReturnType<ReturnType<typeof admin.from>['select']>)=>{
-      let query=source;
-      query=raw.undated===true?query.is("occurred_on",null)
-        :raw.period==='all'?query.not("occurred_on","is",null)
-        :query.gte("occurred_on",period.from).lt("occurred_on",period.to);
-      if(["order_payment","annual_prepayment","b2b_settlement","refund","payment_fee","manual_income","manual_b2b_payment"].includes(String(raw.kind)))query=query.eq("kind",raw.kind);
-      if(["b2c","b2b","event","internal"].includes(String(raw.channel)))query=query.eq("channel",raw.channel);
-      return query;
+        let query=raw.undated===true?source.is("occurred_on",null)
+          :raw.period==='all'?source.not("occurred_on","is",null)
+          :source.gte("occurred_on",period.from).lt("occurred_on",period.to);
+        if(["order_payment","annual_prepayment","b2b_settlement","refund","payment_fee","manual_income","manual_b2b_payment"].includes(String(raw.kind)))query=query.eq("kind",raw.kind);
+        if(["b2c","b2b","event","internal"].includes(String(raw.channel)))query=query.eq("channel",raw.channel);
+        return query;
       };
-      let events:Record<string,unknown>[];
-      let count:number|null;
-      if(scope==='all'){
-        const result=await filter(admin.from("financial_events").select(columns,{count:"exact"}))
-          .order("occurred_on",{ascending:false}).order("id").range((page-1)*PAGE_CAP,page*PAGE_CAP-1);
-        if(result.error)throw new Error("Ledger read failed");
-        events=(result.data??[]) as Record<string,unknown>[];
-        count=result.count;
-      }else{
-        const matching=(await readPortalPages(admin,'financial_events',filter,'id',columns))
-          .filter(row=>matchesFinanceDataScope(row,scope))
-          .sort((a,b)=>String(b.occurred_on??'').localeCompare(String(a.occurred_on??''))||String(a.id).localeCompare(String(b.id)));
-        count=matching.length;
-        events=matching.slice((page-1)*PAGE_CAP,page*PAGE_CAP);
-      }
-      for(const row of events)row.historical_shop_test=historicalShopTestLabel(row);
-      const manualIds=events.filter(event=>event.kind==='manual_income').map(event=>event.id);
-      if(manualIds.length){
+      const search=typeof raw.search==='string'?raw.search.trim().slice(0,160).toLocaleLowerCase('de-DE'):'';
+      const matching=(await readPortalPages(admin,'financial_events',filter,'id',columns))
+        .filter(row=>matchesFinanceDataScope(row,scope)&&(!search||
+          [financeReference(row),row.external_reference,row.id,row.note,label(row.kind),label(row.channel)]
+            .some(value=>typeof value==='string'&&value.toLocaleLowerCase('de-DE').includes(search))))
+        .sort((a,b)=>String(b.occurred_on??'').localeCompare(String(a.occurred_on??''))||String(a.id).localeCompare(String(b.id)));
+      const count=matching.length;
+      const manual=matching.filter(event=>event.kind==='manual_income');
+      for(let start=0;start<manual.length;start+=100){
+        const batch=manual.slice(start,start+100);
+        const ids=batch.map(event=>event.id);
         const [replaced,cancelled]=await Promise.all([
-          admin.rpc('admin_manual_income_replaced_v1',{ids:manualIds}),
-          admin.rpc('admin_manual_cancellation_status_v1',{subject:'financial_event',ids:manualIds}),
+          admin.rpc('admin_manual_income_replaced_v1',{ids}),
+          admin.rpc('admin_manual_cancellation_status_v1',{subject:'financial_event',ids}),
         ]);
         if(replaced.error||!Array.isArray(replaced.data)||cancelled.error||!Array.isArray(cancelled.data))
           throw Error('Manual income correction status unavailable');
         const replacedIds=new Set(replaced.data);
         const cancelledIds=new Set(cancelled.data);
-        for(const event of events)if(event.kind==='manual_income'){
+        for(const event of batch){
           event.superseded=replacedIds.has(event.id);
           event.cancelled=cancelledIds.has(event.id);
         }
       }
+      const events=(journalExport?matching:matching.slice((page-1)*PAGE_CAP,page*PAGE_CAP))
+        .map(row=>({...row,historical_shop_test:historicalShopTestLabel(row)} as Record<string,unknown>));
+      if(journalExport)return json({ok:true,events,expenses:[],period},200);
       const planIds=[...new Set(events.map(r=>r.annual_plan_id).filter((v):v is string=>typeof v==='string'))];
       if(planIds.length){
         const plans=await admin.from('annual_plans').select('id,variant_id').in('id',planIds);
@@ -194,7 +204,9 @@ export async function POST(request: Request): Promise<Response> {
           if(matches.length===1)row.workflow_completed_at=matches[0].refund_executed_at;
         }
       }
-      return json({ok:true,events,total:count,page,pageSize:PAGE_CAP,period},200);
+      const effective=matching.filter(row=>row.cancelled!==true&&row.superseded!==true);
+      return json({ok:true,events,total:count,page,pageSize:PAGE_CAP,period,
+        incoming:journalAmounts(effective,'inflow'),outgoing:journalAmounts(effective,'outflow')},200);
     }
     return json({error:"Unbekannte Aktion."},400);
   }catch{return json({error:"Finanzdaten konnten nicht geladen werden."},503);}

@@ -60,6 +60,7 @@ export function summarizeExpenseEvidence(receipts: PortalRow[], expenses: Portal
       taxCents: sum(known(receiptAmounts('tax_cents'))),
       grossCents: sum(known(receiptAmounts('gross_cents'))),
       missing: receiptFields.map(field => eur.length - known(receiptAmounts(field)).length),
+      missingAmounts: eur.filter(row=>receiptFields.some(field=>!Number.isSafeInteger(row[field]))).length,
     },
     expenses: group(expenses),
     paid: group(expenses.filter(row => row.payment_status === 'paid')),

@@ -45,6 +45,16 @@ export function FinanceDashboard({period,setPeriod,navigate,dataScope='business'
   const source=summary?.sourceCoverage as PortalRow|undefined;
   const periodSync=summary?.stripeSync as PortalRow|undefined;
   const complete=source?.complete===true&&periodSync?.verified===true&&sync?.status?.verified===true&&!sync.error;
+  const costGaps=journal.data?.costGaps as {total:number;historicalTests:number}|undefined;
+  const missingMonths=Array.isArray(summary?.openGeneralMonths)?summary.openGeneralMonths.length:0;
+  const receiptGaps=evidence?.receipts.missingAmounts??0;
+  const operationalCostGaps=costGaps?costGaps.total-costGaps.historicalTests:0;
+  const workItems=[
+    ...(receiptGaps>0?[{text:`${receiptGaps} ${receiptGaps===1?'Beleg':'Belege'} mit fehlenden Betragsangaben prüfen.`,tab:'DOKUMENTE'}]:[]),
+    ...(operationalCostGaps>0?[{text:`Fehlende Kostennachweise für ${operationalCostGaps} ${operationalCostGaps===1?'Lieferung':'Lieferungen'} prüfen.`,tab:'AUSGABEN'}]:[]),
+    ...(missingMonths>0?[{text:`Allgemeine Kosten für ${missingMonths} ${missingMonths===1?'Monat':'Monate'} abstimmen.`,tab:'AUSGABEN'}]:[]),
+    ...(journal.data&&!complete?[{text:'Der Zahlungsabgleich deckt den gewählten Zeitraum nicht vollständig ab.'}]:[]),
+  ];
   const incomplete=(!complete&&!!journal.data)||summary?.resultComplete!==true||!!journal.error||!!provider.error;
   const range=journal.data?.period as PortalRow|undefined;
   const end=typeof range?.to==='string'?new Date(range.to+'T00:00:00Z'):null;
@@ -52,12 +62,12 @@ export function FinanceDashboard({period,setPeriod,navigate,dataScope='business'
   const selectedRange=end&&Number.isFinite(end.getTime())&&typeof range?.from==='string'
     ? date(range.from)+' – '+utcDate.format(end) : null;
   const values: [string,ReactNode,string?][]=[
-    [dataScope==='test'?'Test-Zahlungseingänge brutto':'Zahlungseingänge brutto',money(summary?.incomeCents),complete?undefined:'Abdeckung unvollständig'],
-    [dataScope==='test'?'Test-Rückerstattungen brutto':'Rückerstattungen brutto',money(summary?.refundCents),complete?undefined:'Abdeckung unvollständig'],
-    ['Erfasste Ausgaben brutto',money(evidence?.expenses.grossCents)],
-    ['Erfasste Providergebühren',money(summary?.providerFeeCents),(summary?.providerFeeCoverage as PortalRow|undefined)?.complete===true?undefined:'Abdeckung unvollständig'],
+    [dataScope==='test'?'Erfasste Test-Zahlungseingänge':dataScope==='all'?'Erfasste Zahlungseingänge':'Erfasste Kundeneinnahmen',money(Object.hasOwn(summary??{},'recordedIncomeCents')?summary?.recordedIncomeCents:summary?.incomeCents),complete?undefined:'Nur erfasster Betrag'],
+    [dataScope==='test'?'Erfasste Test-Rückerstattungen':dataScope==='all'?'Erfasste Rückerstattungen':'Erfasste Kundenrückerstattungen',money(Object.hasOwn(summary??{},'recordedRefundCents')?summary?.recordedRefundCents:summary?.refundCents),complete?undefined:'Nur erfasster Betrag'],
+    ['Betriebsausgaben brutto',money(evidence?.expenses.grossCents)],
+    ['Transaktionsgebühren',money(summary?.providerFeeCents),(summary?.providerFeeCoverage as PortalRow|undefined)?.complete===true?undefined:'Abdeckung unvollständig'],
     ['Offene erfasste Ausgaben',money(open)],
-    ['Aktueller Stripe-Saldo',stripe?.map(amount).join(' · ')??'Unbekannt',stripe?.some(row=>row.amount<0)?'Negativer Saldo · nicht auszahlbar':'Aktueller Stand'],
+    ['Betriebliches Ergebnis',summary?.resultComplete===true?money(summary.resultCents):'Nicht berechenbar',summary?.resultComplete===true?'Auf Bruttobasis':'Nachweise fehlen'],
   ];
   return <div className="finance-dashboard">
     <div className="finance-dashboard-toolbar">
@@ -69,22 +79,31 @@ export function FinanceDashboard({period,setPeriod,navigate,dataScope='business'
     </div>
     {dataScope==='test'&&<p className="portal-note">Nur Test-Zahlungen, Test-Erstattungen und zugehörige Providergebühren sind gefiltert. Betriebsausgaben, Guthaben und Forderungen zeigen weiterhin die tatsächlichen Daten.</p>}
     <section aria-label="Finanzkennzahlen">
-      <h2>Finanzkennzahlen</h2>
+      <h2>Geschäftsentwicklung</h2>
       <dl className="finance-dashboard-cards">{values.map(([title,value,note])=><div key={title}>
-        <dt>{title}</dt><dd className={title==='Aktueller Stripe-Saldo'&&stripe?.some(row=>row.amount<0)?'finance-negative':undefined}>{value}</dd>
+        <dt>{title}</dt><dd className={value==='Nicht berechenbar'?'finance-unavailable':undefined}>{value}</dd>
         {note&&<dd className="finance-card-note">{note}</dd>}
       </div>)}</dl>
       {(!journal.data&&!journal.error||!provider.data&&!provider.error)&&<p role="status">Finanzdaten werden geladen …</p>}
       {(journal.error||provider.error)&&<p role="alert">{[journal.error,provider.error].filter(Boolean).join(' ')}</p>}
     </section>
 
-    <section className="finance-dashboard-section" aria-label="Guthaben und offene Forderungen">
-      <h3>Guthaben und offene Forderungen <small>Aktueller Stand</small></h3>
+    <section className="finance-dashboard-section" aria-label="Liquidität und Forderungen">
+      <h3>Liquidität und Forderungen <small>Aktueller Stand</small></h3>
       <Facts items={[
+        ['Aktueller Stripe-Saldo',stripe?.length?stripe.map(row=><span key={row.currency} className={row.amount<0?'finance-negative':undefined}>{amount(row)}{row.amount<0?' · Negativer Saldo':''} </span>):'Unbekannt'],
         ['Offene Stripe-Rechnungen',formatOutstandingStripeInvoices(treasury?.invoices)],
         ['Offene manuelle B2B-Forderungen',manual?amount({amount:manual.remainingCents,currency:'eur'}):'Unbekannt'],
         ['Bankguthaben',<span title="Keine bestätigte Bankdatenquelle">Nicht verfügbar</span>],
       ]}/>
+    </section>
+
+    <section className="finance-dashboard-section" aria-label="Konkreter Handlungsbedarf">
+      <h3>Konkreter Handlungsbedarf</h3>
+      {workItems.length?<ul className="finance-action-list">{workItems.map(item=><li key={item.text}>{item.text}
+        {item.tab&&navigate&&<button type="button" onClick={()=>navigate('finance',item.tab)}>{item.tab==='DOKUMENTE'?'Dokumente öffnen':'Ausgaben öffnen'}</button>}
+      </li>)}</ul>:<p>{journal.data&&evidence&&costGaps?'Für diese Prüfung sind keine Aufgaben ausgewiesen.':'Handlungsbedarf noch nicht vollständig prüfbar.'}</p>}
+      {sync?.status?.verified_from&&sync.status.verified_to?<p className="portal-note">Geprüfter Stripe-Zeitraum: {berlinSyncTime(sync.status.verified_from)} bis {berlinSyncTime(sync.status.verified_to)}</p>:null}
     </section>
 
     <section className="finance-dashboard-section" aria-label="Finanzdetails">
@@ -149,23 +168,21 @@ export function FinanceDashboard({period,setPeriod,navigate,dataScope='business'
       </div>
     </section>
 
-    {(summary?.contributionComplete===true||summary?.resultComplete===true)&&<section className="finance-dashboard-section" aria-label="Ergebniskennzahlen">
+    {summary?.contributionComplete===true&&<section className="finance-dashboard-section" aria-label="Ergebniskennzahlen">
       <Facts items={[
         ...(summary.contributionComplete===true?[['Deckungsbeitrag auf Bruttobasis',money(summary.contributionMarginCents)] as const]:[]),
-        ...(summary.resultComplete===true?[['Betriebliches Ergebnis auf Bruttobasis',money(summary.resultCents)] as const]:[]),
       ]}/>
     </section>}
-    {summary?.resultComplete!==true&&<p className="finance-result-note">Betriebliches Ergebnis noch nicht berechenbar – erforderliche Finanzdaten fehlen.</p>}
     <FinanceQuality status={sync?.status} syncError={sync?.error} summary={summary} source={source} periodSync={periodSync}
-      dataScope={dataScope} historicalTests={journal.data?.historicalTestCoverage as PortalRow|undefined}
+      dataScope={dataScope} historicalTests={journal.data?.historicalTestCoverage as PortalRow|undefined} historicTestCostGaps={costGaps?.historicalTests}
       evidence={evidence} range={range} complete={complete} incomplete={incomplete} undated={journal.data?.undatedEvents} balanceReadAt={provider.data?.balanceReadAt}/>
   </div>;
 }
 
-function FinanceQuality({status,syncError,summary,source,periodSync,evidence,range,complete,incomplete,undated,balanceReadAt,dataScope,historicalTests}:{
+function FinanceQuality({status,syncError,summary,source,periodSync,evidence,range,complete,incomplete,undated,balanceReadAt,dataScope,historicalTests,historicTestCostGaps}:{
   status?:PortalRow|null;syncError?:string;summary:PortalRow|null;source?:PortalRow;periodSync?:PortalRow;
   evidence?:Awaited<ReturnType<typeof readExpenseEvidence>>;range?:PortalRow;complete:boolean;incomplete:boolean;undated:unknown;balanceReadAt:unknown;
-  dataScope:FinanceDataScope;historicalTests?:PortalRow;
+  dataScope:FinanceDataScope;historicalTests?:PortalRow;historicTestCostGaps?:number;
 }){
   const [detail,setDetail]=useState<PortalRow|null>(null);
   const [error,setError]=useState('');
@@ -197,21 +214,19 @@ function FinanceQuality({status,syncError,summary,source,periodSync,evidence,ran
           {key:'attempts',title:'Versuche'}, {key:'last_error',title:'Fehler'},
         ]}/>}
       </section>
-      <section>
-        <h4>Historische Testdaten</h4>
+      <details>
+        <summary>Historische Testdaten</summary>
         <Facts items={[
           ['Testbestellungen im Zeitraum',count(historicalTests?.shopOrders)],
           ['Test-Jahrespläne im Zeitraum',count(historicalTests?.annualPlans)],
+          ['Testlieferungen mit fehlenden Kostennachweisen',count(historicTestCostGaps)],
           ['Fehlende oder abweichende Test-Eingänge',count(historicalTests?.missingPayments)],
           ['Fehlende Erstattungen zu Test-Snapshots',count(historicalTests?.missingRefunds)],
           ['Unvollständige oder abweichende Test-Erstattungssnapshots',count(historicalTests?.localDataWarnings)],
           ['Widersprüche in Test-Buchungsbelegen',count(historicalTests?.conflicts)],
-          ['Historische offene Jobs',count(status?.historical_retry_jobs)],
-          ['Historische Wiederholungsversuche',count(status?.historical_retry_attempts)],
-          ['Buchungen ohne Datum',count(undated)],
         ]}/>
         <p>Tatsächliche LIVE-Bewegungen bleiben unter „Alle Daten“ und im aktuellen Stripe-Abgleich sichtbar.</p>
-      </section>
+      </details>
       <section>
         <h4>Tatsächlicher Handlungsbedarf</h4>
         <Facts items={[
@@ -248,6 +263,9 @@ function FinanceQuality({status,syncError,summary,source,periodSync,evidence,ran
           ['Letzter Abgleichversuch',berlinSyncTime(status?.last_attempt_at)],
           ['Letzter abgeschlossener Scan',berlinSyncTime(status?.last_scan_at)],
           ['Letzter Fehler',berlinSyncTime(status?.last_failure_at)],
+          ['Historische offene Jobs',count(status?.historical_retry_jobs)],
+          ['Historische Wiederholungsversuche',count(status?.historical_retry_attempts)],
+          ['Buchungen ohne Datum',count(undated)],
           ...(typeof status?.last_failure_code==='string'?[['Fehlerreferenz',status.last_failure_code] as const]:[]),
           ...(modes?.version===2?[['Letzte tägliche Vollprüfung',berlinSyncTime(modes.daily_last_verified)] as const]:[]),
           ...(progress?[['Fortschritt',count(progress.payments_processed)+' Zahlungsquellen, '+count(progress.fees_processed)+' Gebührenquellen'] as const]:[]),

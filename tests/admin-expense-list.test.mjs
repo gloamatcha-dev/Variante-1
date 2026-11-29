@@ -75,11 +75,11 @@ test('inline editing follows the selected row, filters compose, paging shows ten
   const metrics=tree=>find(tree,node=>node.type==='dl').props.children.map(node=>node.props.children[1].props.children);
   const overview=()=>analysis().type(analysis().props);
   assert.equal(analysis().props.rows.length,13);
-  assert.deepEqual(Array.from(metrics(overview())),['1300','1300','Keine Positionen','Unbekannt']);
+  assert.deepEqual(Array.from(metrics(overview())),['1300','Keine Positionen','1300','1300','Keine Positionen','Unbekannt']);
   const related=[{...fixtures[0],vatCents:19},{...fixtures[1],category:'shipping',vatCents:0},{...fixtures[2],cancelled:true},
     {...fixtures[13],vatCents:null}];
   const testView=analysis().type({...analysis().props,rows:related,incomplete:true});
-  assert.deepEqual(Array.from(metrics(testView)),['300','200','100','19']);
+  assert.deepEqual(Array.from(metrics(testView)),['300','Keine Positionen','300','200','100','19']);
   assert.ok(find(testView,node=>node.type==='p'&&typeof node.props.children==='string'&&node.props.children.includes('unvollst')));
   const groups=find(testView,node=>node.props.className==='ops-expense-analysis-groups').props.children;
   const months=groups[1].props.children[1];
@@ -88,7 +88,7 @@ test('inline editing follows the selected row, filters compose, paging shows ten
   assert.match(months[1].props.children[0].props.children[1].props.children.join(''),/1 Positionen.*100/);
   find(overview(),node=>node.type==='select').props.onChange({target:{value:'shipping'}});
   assert.equal(analysis().props.category,'shipping');
-  assert.deepEqual(Array.from(metrics(overview())),['Keine Positionen','Keine Positionen','Keine Positionen','Unbekannt']);
+  assert.deepEqual(Array.from(metrics(overview())),[...Array(5).fill('Keine Positionen'),'Unbekannt']);
   assert.equal(rows(render()).length,10);
   button(render(),'Weiter').props.onClick();
   let tree=render();

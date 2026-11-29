@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
@@ -39,7 +39,7 @@ test('one financial presentation keeps equal incoming and refunded amounts disti
   assert.match(html,/Auswertungen/);
   assert.equal((html.match(/841,27/g)??[]).length,2);
   assert.doesNotMatch(html,/993,80/);
-  assert.match(html,/Datenqualit.t und fehlende Nachweise/);
+  assert.match(html,/Finanzprüfung/);
   assert.match(html,/3 historische Bestellungen/);
   assert.match(html,/Allgemeine Kosten<\/dt><dd>unbekannt/);
   assert.match(html,/Umsatzsteuer auf Erstattungen: unbekannt/);
@@ -98,17 +98,20 @@ test('all-time export and journal read use the selected scope rather than fallin
 test('journal applies scope before pagination and keeps LIVE test fees and original rows',async()=>{
   const date='2026-10-06';
   const testPayment={id:'c24cb5db-bd71-4521-9eef-54215dccdce5',kind:'order_payment',channel:'b2c',order_id:'5f550a71-d10a-4ca9-a092-c16b9e59eb74',occurred_on:date};
-  const fee={...testPayment,id:'fee',kind:'payment_fee'};
-  const future={...testPayment,id:'future',order_id:'future-order'};
+  Object.assign(testPayment,{direction:'inflow',gross_cents:900,currency:'EUR',note:'Filterzweck'});
+  const fee={...testPayment,id:'fee',kind:'payment_fee',direction:'outflow',gross_cents:212};
+  const future={...testPayment,id:'future',order_id:'future-order',gross_cents:100};
   const old={...future,id:'old',occurred_on:'2026-09-30'};
-  const rows=[testPayment,fee,future,old];
+  const extra=Array.from({length:10},(_,i)=>({...future,id:'next-'+i,note:i<9?'Filterzweck':'Sonstiges'}));
+  const cancelled={...future,id:'cancelled',kind:'manual_income',note:'Storno'};
+  const rows=[testPayment,fee,future,old,...extra,cancelled];
   const {POST}=load('app/api/admin/finance/route.ts',{
     '../../../../lib/adminPortalFinance.ts':{portalPeriod},
     '../../../../lib/adminFinanceOverview.ts':{},
     '../../../../lib/adminPortalFinanceRead.ts':{},
     '../../../../lib/adminPortalRead.ts':require('../lib/adminPortalRead.ts'),
     '../../../../lib/historicalShopTests.ts':require('../lib/historicalShopTests.ts'),
-    '../../../../lib/supabaseAdmin':{getSupabaseAdmin:()=>({from:()=>({
+    '../../../../lib/supabaseAdmin':{getSupabaseAdmin:()=>({rpc:async name=>({data:name.includes('cancellation')?['cancelled']:[]}),from:()=>({
       select(){return this;},
       gte(_,from){this.from=from;return this;},
       lt(_,to){this.to=to;return this;},
@@ -123,21 +126,31 @@ test('journal applies scope before pagination and keeps LIVE test fees and origi
     '../../../../lib/adminStripeTreasury.ts':{},
     '../../../../lib/adminManualB2bReceivables.ts':{},
   });
-  const read=async dataScope=>{
+  const read=async (dataScope, extra={})=>{
     const result=await POST(new Request('https://local.invalid/api/admin/finance',{method:'POST',
-      body:JSON.stringify({action:'list',period:'custom',from:'2026-10-01',to:'2026-10-31',dataScope})}));
+      body:JSON.stringify({action:'list',period:'custom',from:'2026-10-01',to:'2026-10-31',dataScope,...extra})}));
     assert.equal(result.status,200);
     return result.json();
   };
-  const business=await read('business');
-  assert.equal(business.total,2);
-  assert.deepEqual(business.events.map(row=>row.id),['fee','future']);
+  const business=await read('business',{search:'Filterzweck'});
+  assert.equal(business.total,11);
+  assert.equal(business.events.length,10);
+  assert.deepEqual(business.incoming,[{currency:'EUR',amount:1000}]);
+  assert.deepEqual(business.outgoing,[{currency:'EUR',amount:212}]);
+  const second=await read('business',{search:'Filterzweck',page:2});
+  assert.equal(second.events.length,1);
+  assert.deepEqual(second.incoming,business.incoming);
+  const exported=await read('business',{search:'Filterzweck',action:'export',journal:true});
+  assert.deepEqual(exported.events.map(row=>row.id),[...business.events,...second.events].map(row=>row.id));
   const test=await read('test');
   assert.equal(test.total,2);
   assert.match(test.events.find(row=>row.id===testPayment.id).historical_shop_test,/LIVE-Geldbewegung/);
   const all=await read('all');
-  assert.equal(all.total,3);
+  assert.equal(all.total,14);
   assert.equal(all.events.some(row=>row.id===old.id),false);
+  const original=await read('business',{search:'Storno'});
+  assert.equal(original.events[0].cancelled,true);
+  assert.deepEqual(original.incoming,[]);
 });
 
 test('overview distinguishes no recorded open expenses from unknown data and refreshes both reads',()=>{
@@ -171,7 +184,7 @@ test('overview distinguishes no recorded open expenses from unknown data and ref
   let html=renderToStaticMarkup(render());
   assert.match(html,/Offene erfasste Ausgaben<\/dt><dd>0,00/);
   assert.equal((html.match(/841,27/g)??[]).length,2);
-  assert.equal((html.match(/Datenqualit.t und fehlende Nachweise/g)??[]).length,1);
+  assert.equal((html.match(/Finanzprüfung/g)??[]).length,1);
   assert.match(html,/<details[^>]*><summary>Ausgaben und Belege im Detail/);
   for(const missing of [null,{...evidence,unknownPayment:1},{...evidence,expenses:{count:0}}]){
     value=missing;html=renderToStaticMarkup(render());
@@ -220,13 +233,13 @@ test('new finance dashboard retains journal amounts and zeros and keeps technica
   assert.match(html,/790,56/);
   assert.match(html,/20\.08\.2026.*30\.11\.2026/);
   assert.match(html,/Offene erfasste Ausgaben<\/dt><dd>0,00/);
-  assert.match(html,/Aktueller Stripe-Saldo<\/dt><dd class="finance-negative">-28,24/);
+  assert.match(html,/Aktueller Stripe-Saldo<\/dt><dd><span class="finance-negative">-28,24/);
   assert.match(html,/Historische offene Jobs<\/dt><dd>3/);
   assert.doesNotMatch(html,/777,77/);
   assert.match(html,/Finanzprüfung/);
   assert.match(html,/Historische Testdaten/);
   assert.match(html,/<details><summary>Technische Abgleichdetails/);
-  assert.equal((html.match(/<details/g)??[]).length,2);
+  assert.equal((html.match(/<details/g)??[]).length,3);
   assert.doesNotMatch(html,/<details[^>]+ open/);
   assert.equal((html.match(/id="finance-detail-panel"/g)??[]).length,1);
 });
