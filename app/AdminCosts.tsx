@@ -138,6 +138,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialFilter==='open'?'open':'all');
 
   // ── the form ──
+  const [analysisCategory,setAnalysisCategory]=useState<ExpenseCategory|'all'>('all');
   const [search,setSearch]=useState('');
   const [page,setPage]=useState(1);
   const [checked,setChecked]=useState<string[]>([]);
@@ -574,6 +575,8 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
         reader who has already seen a Deckungsbeitrag has formed a view by
         the time a footnote arrives.
       */}
+      {expensesOnly ? <ExpenseCostOverview rows={visible} incomplete={s.isPartial}
+        category={analysisCategory} onCategoryChange={setAnalysisCategory}/> : <>
       {s.isPartial && (
         <p className="ops-note ops-costs-partial" role="status">
           <strong>Unvollständig.</strong>{" "}
@@ -747,6 +750,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
         </tbody>
       </table>}
 
+      </>}
       {/* ── KOSTEN ERFASSEN ── */}
       <div className="ops-controls">
         <button type="button" className="ops-refresh"
@@ -898,4 +902,57 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
       </p>
     </section>
   );
+}
+
+function ExpenseCostOverview({rows,incomplete,category,onCategoryChange}:{
+  rows:ExpenseRow[];incomplete:boolean;category:ExpenseCategory|'all';onCategoryChange:(value:ExpenseCategory|'all')=>void;
+}){
+  const filtered=rows.filter(row=>!row.cancelled&&(category==='all'||row.category===category));
+  const general=filtered.filter(row=>row.category==='general');
+  const direct=filtered.filter(row=>row.category!=='general');
+  const knownVat=filtered.filter(row=>row.vatCents!==null);
+  const gross=(entries:ExpenseRow[])=>entries.reduce((sum,row)=>sum+row.grossCents,0);
+  const show=(entries:ExpenseRow[])=>entries.length?formatCents(gross(entries)):'Keine Positionen';
+  const categories=EXPENSE_CATEGORIES.map(key=>[EXPENSE_CATEGORY_LABEL[key],filtered.filter(row=>row.category===key)] as const);
+  const byMonth=new Map<string,ExpenseRow[]>();
+  for(const row of filtered){
+    const month=row.occurredOn.slice(0,7);
+    const entries=byMonth.get(month)??[];
+    entries.push(row);
+    byMonth.set(month,entries);
+  }
+  const monthLabel=new Intl.DateTimeFormat('de-DE',{month:'long',year:'numeric',timeZone:'UTC'});
+  const summaryRows=(groups:ReadonlyArray<readonly [string,ExpenseRow[]]>)=>groups
+    .filter(([,entries])=>entries.length>0).map(([name,entries])=><details key={name}>
+      <summary><strong>{name}</strong><span>{entries.length} Positionen · {formatCents(gross(entries))}</span></summary>
+      <ul>{entries.map(row=><li key={row.id}>
+        <span>{fmtDate(row.occurredOn)} · {row.description}</span>
+        <span>{formatCents(row.grossCents,row.currency)}</span>
+      </li>)}</ul>
+    </details>);
+  return <section className="ops-expense-analysis" aria-label="Kostenübersicht">
+    <div className="ops-filter-row">
+      <h3>Kostenübersicht</h3>
+      <label>Kategorie in der Kostenübersicht
+        <select value={category} onChange={event=>onCategoryChange(event.target.value as ExpenseCategory|'all')}>
+          <option value="all">Alle Kategorien</option>
+          {EXPENSE_CATEGORIES.map(key=><option key={key} value={key}>{EXPENSE_CATEGORY_LABEL[key]}</option>)}
+        </select>
+      </label>
+    </div>
+    <p className="portal-note">Gespeicherte Beträge zur aktuellen Auswahl. Suche, Zeitraum, Kanal und Zahlungsstatus gelten auch hier.</p>
+    <dl className="portal-metrics">
+      <div><dt>Gesamtausgaben brutto</dt><dd>{show(filtered)}</dd></div>
+      <div><dt>Allgemeine Kosten</dt><dd>{show(general)}</dd></div>
+      <div><dt>Direkte Kosten</dt><dd>{show(direct)}</dd></div>
+      <div><dt>Erfasste Vorsteuer</dt><dd>{knownVat.length?formatCents(knownVat.reduce((sum,row)=>sum+(row.vatCents??0),0)):'Unbekannt'}</dd></div>
+    </dl>
+    {incomplete&&<p className="portal-note">Die Kostenerfassung für den Zeitraum ist unvollständig. Die Summen zeigen ausschließlich erfasste Positionen.</p>}
+    {knownVat.length<filtered.length&&<p className="portal-note">Für {filtered.length-knownVat.length} Positionen ist die Vorsteuer unbekannt. Angezeigt wird die Summe der gespeicherten Steuerbeträge.</p>}
+    {filtered.length?<div className="ops-expense-analysis-groups">
+      <section><h4>Nach Kostenkategorie</h4>{summaryRows(categories)}</section>
+      <section><h4>Nach Monat</h4>{summaryRows([...byMonth.entries()].sort(([a],[b])=>b.localeCompare(a))
+        .map(([month,entries])=>[monthLabel.format(new Date(month+'-01T00:00:00Z')),entries] as const))}</section>
+    </div>:<p>Keine Ausgaben für diese Auswahl erfasst.</p>}
+  </section>;
 }

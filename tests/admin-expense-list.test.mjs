@@ -71,6 +71,25 @@ test('inline editing follows the selected row, filters compose, paging shows ten
 
   render();await settle();
   assert.equal(rows(render()).length,10);
+  const analysis=()=>find(render(),node=>node.type?.name==='ExpenseCostOverview');
+  const metrics=tree=>find(tree,node=>node.type==='dl').props.children.map(node=>node.props.children[1].props.children);
+  const overview=()=>analysis().type(analysis().props);
+  assert.equal(analysis().props.rows.length,13);
+  assert.deepEqual(Array.from(metrics(overview())),['1300','1300','Keine Positionen','Unbekannt']);
+  const related=[{...fixtures[0],vatCents:19},{...fixtures[1],category:'shipping',vatCents:0},{...fixtures[2],cancelled:true},
+    {...fixtures[13],vatCents:null}];
+  const testView=analysis().type({...analysis().props,rows:related,incomplete:true});
+  assert.deepEqual(Array.from(metrics(testView)),['300','200','100','19']);
+  assert.ok(find(testView,node=>node.type==='p'&&typeof node.props.children==='string'&&node.props.children.includes('unvollst')));
+  const groups=find(testView,node=>node.props.className==='ops-expense-analysis-groups').props.children;
+  const months=groups[1].props.children[1];
+  assert.equal(months.length,2);
+  assert.match(months[0].props.children[0].props.children[1].props.children.join(''),/2 Positionen.*200/);
+  assert.match(months[1].props.children[0].props.children[1].props.children.join(''),/1 Positionen.*100/);
+  find(overview(),node=>node.type==='select').props.onChange({target:{value:'shipping'}});
+  assert.equal(analysis().props.category,'shipping');
+  assert.deepEqual(Array.from(metrics(overview())),['Keine Positionen','Keine Positionen','Keine Positionen','Unbekannt']);
+  assert.equal(rows(render()).length,10);
   button(render(),'Weiter').props.onClick();
   let tree=render();
   assert.equal(rows(tree).length,3);
@@ -94,6 +113,7 @@ test('inline editing follows the selected row, filters compose, paging shows ten
   render();await settle();
   assert.deepEqual([requests.at(-1).from,requests.at(-1).to],[last.from,last.to]);
   assert.equal(rows(render()).length,1);
+  assert.equal(analysis().props.rows[0].description,'Earlier expense');
   find(render(),node=>node.type==='select'&&node.props.value==='last_month').props.onChange({target:{value:'this_month'}});
   render();await settle();
 

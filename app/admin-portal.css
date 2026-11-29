@@ -250,3 +250,13 @@
 .ops-expense-receipt-label { display: block; margin-top: 4px; }
 .ops-costs-ledger .ops-expense-edit-row > td { width: 100%; grid-column: 1 / -1; background: color-mix(in srgb, var(--plum) 5%, transparent); }
 .ops-costs-ledger .ops-expense-edit-row > td::before { content: none; }
+
+.ops-expense-analysis { margin: 0 0 24px; padding: clamp(12px, 2vw, 22px); border: 1px solid var(--line); }
+.ops-expense-analysis .portal-metrics { grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); }
+.ops-expense-analysis .portal-metrics dd { font-size: clamp(15px, 2vw, 22px); overflow-wrap: anywhere; }
+.ops-expense-analysis-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 16px; }
+.ops-expense-analysis-groups details { border-bottom: 1px solid var(--line); padding: 8px 0; }
+.ops-expense-analysis-groups summary { cursor: pointer; }
+.ops-expense-analysis-groups summary span { display: block; padding: 3px 0 0 16px; }
+.ops-expense-analysis-groups ul { margin: 8px 0; padding-left: 18px; }
+.ops-expense-analysis-groups li span:last-child { margin-left: 8px; font-variant-numeric: tabular-nums; }
