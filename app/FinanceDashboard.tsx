@@ -46,6 +46,10 @@ export function FinanceDashboard({period,setPeriod,navigate}:{period:PortalRow;s
   const complete=source?.complete===true&&periodSync?.verified===true&&sync?.status?.verified===true&&!sync.error;
   const incomplete=(!complete&&!!journal.data)||summary?.resultComplete!==true||!!journal.error||!!provider.error;
   const range=journal.data?.period as PortalRow|undefined;
+  const end=typeof range?.to==='string'?new Date(range.to+'T00:00:00Z'):null;
+  if(end&&Number.isFinite(end.getTime()))end.setUTCDate(end.getUTCDate()-1);
+  const selectedRange=end&&Number.isFinite(end.getTime())&&typeof range?.from==='string'
+    ? date(range.from)+' – '+utcDate.format(end) : null;
   const values: [string,ReactNode,string?][]=[
     ['Zahlungseingänge brutto',money(summary?.incomeCents),complete?undefined:'Abdeckung unvollständig'],
     ['Rückerstattungen brutto',money(summary?.refundCents),complete?undefined:'Abdeckung unvollständig'],
@@ -57,6 +61,7 @@ export function FinanceDashboard({period,setPeriod,navigate}:{period:PortalRow;s
   return <div className="finance-dashboard">
     <div className="finance-dashboard-toolbar">
       <Period value={period} onChange={setPeriod} allowAll/>
+      <span className="finance-period-range" aria-live="polite">{selectedRange??'Zeitraum noch nicht bestätigt'}</span>
       <button type="button" onClick={()=>{journal.refresh();provider.refresh();void sync?.refresh();}}>Aktualisieren</button>
       {sync?.compactHeader}
     </div>

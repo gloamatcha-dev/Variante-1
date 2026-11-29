@@ -72,9 +72,13 @@ export function AdminStripeSyncProvider({children}:{children:ReactNode}) {
    {error&&<p role="alert">{error} Gespeicherte Zeitstempel bleiben der letzte bekannte Stand.</p>}
    {error&&<button type="button" className="portal-cta-secondary" onClick={()=>void refresh()}>Status erneut laden</button>}</div>
  </section>;
+ const lastSuccess=typeof status?.last_success_at==='string'&&Number.isFinite(Date.parse(status.last_success_at))
+  ? new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Berlin'}).format(new Date(status.last_success_at))
+  : null;
  const compactHeader=<div className="finance-sync-line" aria-label="Stripe-Abgleich">
   <span role="status" className={!warning&&status?.verified===true?'finance-confirmed':undefined}>
    Stripe · {error?'Status nicht bestätigt':labels[String(status?.state)]??'Status wird geladen'}</span>
+  {lastSuccess&&<span className="finance-last-sync">Letzter Erfolg: {lastSuccess} Uhr</span>}
   {canSync&&<button type="button" disabled={busy||status?.state==='running'} onClick={()=>void run()}>{busy?'Abgleich läuft …':'Mit Stripe synchronisieren'}</button>}
   {runMessage&&<span role="status">{runMessage}</span>}
  </div>;

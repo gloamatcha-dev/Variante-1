@@ -162,6 +162,7 @@ test('new finance dashboard retains journal amounts and zeros and keeps technica
     './AdminStripeTreasury':{amount:row=>model.money(row.amount),formatOutstandingStripeInvoices:()=> 'Unbekannt'},
     './AdminGlobalStripeSync':{useGlobalStripeSync:()=>({status:{verified:false,historical_retry_jobs:3}})},
     './AdminPortalShared':{Period:()=>null,BusinessTable:()=>null,usePortalRead:(_,q)=>({data:q.action==='summary'?{
+      period:{from:'2026-08-20',to:'2026-12-01'},
       summary:{incomeCents:84127,refundCents:84127,providerFeeCents:2794,resultComplete:true,resultCents:77777},
       expenseEvidence:{expenses:amount,paid:amount,open:{count:0,grossCents:null},unknownPayment:0,
         receipts:{missing:[0,8,0]}},
@@ -170,6 +171,7 @@ test('new finance dashboard retains journal amounts and zeros and keeps technica
   const html=renderToStaticMarkup(React.createElement(FinanceDashboard,{period:{period:'all'},setPeriod(){}}));
   assert.equal((html.match(/841,27/g)??[]).length,2);
   assert.match(html,/790,56/);
+  assert.match(html,/20\.08\.2026.*30\.11\.2026/);
   assert.match(html,/Offene erfasste Ausgaben<\/dt><dd>0,00/);
   assert.match(html,/Aktueller Stripe-Saldo<\/dt><dd class="finance-negative">-28,24/);
   assert.match(html,/Historische offene Jobs<\/dt><dd>3/);
