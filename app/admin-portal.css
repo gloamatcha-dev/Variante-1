@@ -316,6 +316,18 @@
   .ops.portal .finance-workbench .finance-common-filters { display: flex; align-items: end; gap: 12px; margin: 0 0 12px; }
   .finance-workbench .finance-common-filters .portal-period { margin: 0; }
   .finance-workbench .finance-document-actions { display: flex; gap: 8px; }
+  .ops.portal .finance-document-browser :is(.finance-document-filters,.finance-document-secondary,.finance-document-dates) {
+    margin-bottom: 8px; gap: 10px; align-items: end;
+  }
+  .ops.portal .finance-document-browser .finance-document-filters { grid-template-columns: minmax(240px, 2fr) 1fr 1fr auto; }
+  .ops.portal .finance-document-browser .finance-document-secondary { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .ops.portal .finance-document-browser .finance-document-dates { grid-template-columns: repeat(2,minmax(0,210px)); }
+  .finance-document-browser > .finance-dashboard-facts { grid-template-columns: repeat(5,minmax(0,1fr)); padding-block: 5px; margin-block: 0 12px; border-bottom: 1px solid var(--line); }
+  .finance-document-browser > .finance-dashboard-facts dd { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+  .finance-document-browser > .portal-note { margin-block: 6px 8px; }
+  .finance-document-browser .portal-table [data-numeric="true"],
+  .finance-document-browser .portal-table td[data-label="Datum"] { white-space: nowrap; }
+  .finance-document-browser .portal-table td[data-label="Aussteller"] { overflow-wrap: break-word; min-width: 90px; }
   .finance-workbench :is(.portal-controls,.finance-dashboard-toolbar,.portal-section-head) { gap: 10px 14px; align-items: end; }
   .finance-workbench .finance-dashboard-toolbar { padding: 10px 12px; background: #f5ebe2; border-radius: 6px; }
   .finance-workbench .finance-dashboard-cards dd.finance-unavailable { font-size: 15px; line-height: 1.35; overflow-wrap: normal; }

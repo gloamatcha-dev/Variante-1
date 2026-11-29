@@ -163,5 +163,5 @@ test('server links mark assigned receipts in both views and refreshed saved meta
   });
   const html=renderToStaticMarkup(React.createElement(AdminPortalDocuments));
   assert.match(html,/portal-expense-assignment">Bereits zugeordnet/);
-  assert.equal((html.match(/Bereits zugeordnet/g)??[]).length,1);
+  assert.equal((html.match(/portal-expense-assignment">Bereits zugeordnet/g)??[]).length,1);
 });

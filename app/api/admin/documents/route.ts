@@ -74,6 +74,34 @@ export async function POST(request:Request) {
   try{
     if(action==='list'&&!multipart){
       const [documents,links]=await Promise.all([readPortalPages(admin,'documents'),readPortalPages(admin,'document_links',q=>q,'document_id')]);
+      const ordersByDocument=new Map<string,Set<unknown>>();
+      const addOrder=(document:unknown,order:unknown)=>{
+        if(typeof document!=='string'||typeof order!=='string')return;
+        const ids=ordersByDocument.get(document)??new Set();
+        ids.add(order);
+        ordersByDocument.set(document,ids);
+      };
+      for(const link of links)if(link.subject_type==='order')addOrder(link.document_id,link.subject_id);
+      await Promise.all([['financial_event','financial_events'],['business_expense','business_expenses']].map(async ([type,table])=>{
+        const references=links.filter(link=>link.subject_type===type);
+        const ids=[...new Set(references.map(link=>link.subject_id))];
+        const rows=new Map<unknown,unknown>();
+        for(let offset=0;offset<ids.length;offset+=100){
+          const chunk=await readPortalPages(admin,table,q=>q.in('id',ids.slice(offset,offset+100)),'id','id,order_id');
+          for(const row of chunk)rows.set(row.id,row.order_id);
+        }
+        for(const link of references)addOrder(link.document_id,rows.get(link.subject_id));
+      }));
+      const orderIds=[...new Set([...ordersByDocument.values()].flatMap(ids=>[...ids]))];
+      const orderNumbers=new Map<unknown,string>();
+      for(let offset=0;offset<orderIds.length;offset+=100){
+        const orders=await readPortalPages(admin,'orders',
+          q=>q.in('id',orderIds.slice(offset,offset+100)),'id','id,order_number');
+        for(const order of orders)if(typeof order.order_number==='string')orderNumbers.set(order.id,order.order_number);
+      }
+      const orderReferences=Object.fromEntries([...ordersByDocument].map(([id,ids])=>[
+        id,[...new Set([...ids].map(order=>orderNumbers.get(order)).filter(Boolean))],
+      ]));
       const registerIds=documents.filter(row=>row.kind==='gloa_invoice'&&typeof row.storage_path==='string'&&row.storage_path.startsWith('invoice-register/')).map(row=>row.id);
       const invoiceTypes:Record<string,'invoice'|'correction'>={};
       for(let offset=0;offset<registerIds.length;offset+=100){
@@ -85,7 +113,7 @@ export async function POST(request:Request) {
           else if(typeof row.original_id==='string')invoiceTypes[row.document_id]='correction';
         }
       }
-      return json({ok:true,documents,links,invoiceTypes,canCleanup:gate.identity.role==='owner',canReadRegisteredInvoices:gate.identity.role==='owner'});
+      return json({ok:true,documents,links,invoiceTypes,orderReferences,canCleanup:gate.identity.role==='owner',canReadRegisteredInvoices:gate.identity.role==='owner'});
     }
     if(action==='expense_receipt_targets'&&!multipart){
       if(!uuid(input.id))return json({error:'Bitte einen Beleg wählen.'},400);

@@ -5,6 +5,7 @@ import type {reviewDocumentPages} from '../lib/documentOcrPages';
 import {fieldsForReview,fillDocumentOcrPreview} from '../lib/documentOcrPreview';
 import {AdminDocumentFacts, AdminDocumentAccountingContext, documentAmount} from './AdminDocumentFacts';
 import {documentCardStatus} from '../lib/documentCardStatus';
+import {defaultDocumentFilters,documentDataFields,documentMissingFields,documentPageSize,documentPeriod,documentPeriods,documentSorts,filterDocuments} from '../lib/documentList.ts';
 import {AdminPortalDocumentAssociation} from './AdminPortalDocumentAssociation';
 import {date,label,text,type PortalRow} from '../lib/adminPortalModel.ts';
 import {BusinessTable,ReadState,RecordDetails,portalRequest,usePortalRead} from './AdminPortalShared';
@@ -47,7 +48,8 @@ export function AdminPortalDocuments(){
   const {data,error,refresh}=usePortalRead('/api/admin/documents',{action:'list'});
   const [selectedId,setSelectedId]=useState<string|null>(null),[form,setForm]=useState(false);
   const [notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
-  const [kindFilter,setKindFilter]=useState('all');
+  const [filters,setFilters]=useState(defaultDocumentFilters);
+  const [page,setPage]=useState(1);
   const [metadataError,setMetadataError]=useState('');
   const extractedFields=useRef<Record<string,string>>({});
   const [ocrReview,setOcrReview]=useState<ReturnType<typeof reviewDocumentPages>|null>(null);
@@ -71,6 +73,19 @@ export function AdminPortalDocuments(){
   const invoiceTypes=(data?.invoiceTypes??{}) as PortalRow;
   const selected=docs.find(row=>row.id===selectedId)??null;
   const expenseDocumentIds=new Set(links.filter(link=>link.subject_type==='business_expense').map(link=>link.document_id));
+  const range=documentPeriod(filters);
+  const orderReferences=(data?.orderReferences??{}) as Record<string,string[]>;
+  const filtered=filterDocuments(docs,filters,expenseDocumentIds,invoiceTypes,orderReferences,range);
+  const totalPages=Math.max(1,Math.ceil(filtered.length/documentPageSize));
+  const currentPage=Math.min(page,totalPages);
+  const visibleDocs=filtered.slice((currentPage-1)*documentPageSize,currentPage*documentPageSize);
+  const expenses=docs.filter(row=>row.kind==='expense_receipt');
+  const linkedExpenseCount=expenses.filter(row=>expenseDocumentIds.has(row.id)).length;
+  const incompleteCount=docs.filter(row=>(documentMissingFields(row)?.length??0)>0).length;
+  function changeFilters(patch:Partial<typeof defaultDocumentFilters>){
+    setFilters(current=>({...current,...patch}));
+    setPage(1);
+  }
   const selectedLinks=links.filter(row=>row.document_id===selectedId);
   const ledgerLinks=selectedLinks.filter(row=>row.subject_type==='financial_event');
   const registeredInvoice=typeof selected?.storage_path==='string'&&selected.storage_path.startsWith('invoice-register/');
@@ -240,7 +255,7 @@ export function AdminPortalDocuments(){
     });
   }
   return <>
-    <div className="portal-section-head"><h2>Private Geschäftsdokumente</h2><div className="finance-document-actions">
+    <div className="portal-section-head"><h2>Geschäftsdokumente</h2><div className="finance-document-actions">
       <button type="button" onClick={refresh}>Aktualisieren</button>
       <button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>
     </div></div>
@@ -344,13 +359,50 @@ export function AdminPortalDocuments(){
       </div>
     </form>}
     <ReadState data={data} error={error} retry={refresh}>
-      <div className="portal-controls finance-common-filters"><label>Dokumentart<select value={kindFilter} onChange={event=>setKindFilter(event.target.value)}>
+      <section className="finance-document-browser" aria-label="Dokumentenliste">
+      <dl className="finance-dashboard-facts" aria-label="Gesamter zugänglicher Dokumentenbestand">
+        {([['Dokumente insgesamt',docs.length],['Ausgabenbelege',expenses.length],['Ausgabenbelege zugeordnet',linkedExpenseCount],
+          ['Ausgabenbelege ohne Zuordnung',expenses.length-linkedExpenseCount],['Rechnungsbelege mit fehlenden Angaben',incompleteCount]] as const)
+          .map(([title,count])=><div key={title}><dt>{title}</dt><dd>{count}</dd></div>)}
+      </dl>
+      <div className="portal-controls finance-document-filters">
+      <label>Suche<input type="search" value={filters.search} onChange={event=>changeFilters({search:event.target.value})}
+        placeholder="Dokumentenname, Lieferant oder Rechnungsnummer suchen …"/></label>
+      <label>Zeitraum<select value={filters.period} onChange={event=>changeFilters({period:event.target.value as typeof filters.period})}>
+        {Object.entries(documentPeriods).map(([value,title])=><option key={value} value={value}>{title}</option>)}
+      </select></label>
+      <label>Dokumentart<select value={filters.kind} onChange={event=>changeFilters({kind:event.target.value})}>
         <option value="all">Alle Dokumente</option>
         {Object.entries(documentKinds).map(([value,title])=><option key={value} value={value}>{title}</option>)}
         <option value="invoice">Ausgangsrechnungen aus dem Register</option>
-        <option value="correction">Rechnungskorrekturen aus dem Register</option>
-      </select></label></div>
-      <BusinessTable key={kindFilter} rows={docs.filter(row=>kindFilter==='all'||row.kind===kindFilter||invoiceTypes[String(row.id)]===kindFilter)} onOpen={row=>{setMetadataError('');setSelectedId(String(row.id));}} rowActions={deleteButton} columns={[
+        <option value="correction">Rechnungskorrekturen und Gutschriften aus dem Register</option>
+      </select></label>
+      <button type="button" onClick={()=>changeFilters(defaultDocumentFilters)}>Filter zurücksetzen</button>
+      </div>
+      {filters.period==='custom'&&<div className="portal-controls finance-document-dates">
+        <label>Von<input type="date" value={filters.from} onChange={event=>changeFilters({from:event.target.value})}/></label>
+        <label>Bis<input type="date" value={filters.to} onChange={event=>changeFilters({to:event.target.value})}/></label>
+      </div>}
+      {range&&!range.ok&&<p role="alert">{range.reason}</p>}
+      <div className="portal-controls finance-document-secondary">
+        <label>Ausgabenzuordnung<select value={filters.association} onChange={event=>changeFilters({association:event.target.value})}>
+          <option value="all">Alle</option><option value="linked">Bereits zugeordnet</option><option value="unlinked">Noch nicht zugeordnet</option>
+        </select></label>
+        <label>Belegdaten<select value={filters.missing} onChange={event=>changeFilters({missing:event.target.value})}>
+          <option value="all">Alle</option><option value="complete">Erforderliche Angaben erfasst</option>
+          <option value="net_cents">Fehlende Nettoangaben</option><option value="tax_cents">Fehlende Steuerangaben</option>
+          <option value="gross_cents">Fehlende Bruttoangaben</option><option value="issued_on">Fehlendes Rechnungsdatum</option>
+          <option value="issuer">Fehlender Rechnungsaussteller</option><option value="any">Fehlende Angaben allgemein</option>
+        </select></label>
+        <label>Sortierung<select value={filters.sort} onChange={event=>changeFilters({sort:event.target.value as typeof filters.sort})}>
+          {Object.entries(documentSorts).map(([value,title])=><option key={value} value={value}>{title}</option>)}
+        </select></label>
+      </div>
+      <p className="portal-note" aria-live="polite">
+        {filtered.length} von {docs.length} Dokumenten · {range?.ok?`${date(range.period.from)} – ${date(range.period.to)}`:range?'Zeitraum ungültig':documentPeriods[filters.period]}
+        {filters.sort.startsWith('gross_')&&' · Beträge je Währung sortiert'}
+      </p>
+      <BusinessTable rows={visibleDocs} empty="Keine Dokumente für diese Auswahl." onOpen={row=>{setMetadataError('');setSelectedId(String(row.id));}} columns={[
         {key:'title',title:'Dokument'},{key:'kind',title:'Dokumentart',render:r=>invoiceTypes[String(r.id)]==='invoice'?'Ausgangsrechnung':invoiceTypes[String(r.id)]==='correction'?'Rechnungskorrektur':documentKinds[String(r.kind)]??label(r.kind)},
         {key:'issued_on',title:'Datum',render:r=>date(r.issued_on)},{key:'issuer',title:'Aussteller'},
         {key:'invoice_number',title:'Belegnr.'},
@@ -358,15 +410,20 @@ export function AdminPortalDocuments(){
         {key:'tax_cents',title:'Steuer',render:r=>documentAmount(r.tax_cents,r.currency)},
         {key:'gross_cents',title:'Brutto',render:r=>documentAmount(r.gross_cents,r.currency)},
         {key:'completion',title:'Belegdaten',render:r=>{
-          if(r.kind!=='expense_receipt'&&r.kind!=='gloa_invoice')return '—';
-          const missing=[['issued_on','Datum'],['net_cents','Netto'],['tax_cents','Steuer'],['gross_cents','Brutto']]
-            .filter(([field])=>r[field]==null||r[field]==='').map(([,title])=>title);
-          return missing.length?`Fehlt: ${missing.join(', ')}`:'Datum und Beträge erfasst';
+          const missing=documentMissingFields(r);
+          if(!missing)return '—';
+          return missing.length?`Fehlt: ${missing.map(field=>documentDataFields[field]).join(', ')}`:'Angaben erfasst';
         }},
         {key:'expense_assignment',title:'Ausgabenbuchung',render:r=>expenseDocumentIds.has(r.id)
           ? <span className="portal-chip portal-expense-assignment">Bereits zugeordnet</span>
           : r.kind==='expense_receipt' ? 'Nicht zugeordnet' : '—'},
       ]}/>
+      <nav className="portal-pagination" aria-label="Dokumentenseiten">
+        <button type="button" disabled={currentPage<=1} onClick={()=>setPage(currentPage-1)}>Zurück</button>
+        <span>Seite {currentPage} von {totalPages}</span>
+        <button type="button" disabled={currentPage>=totalPages} onClick={()=>setPage(currentPage+1)}>Weiter</button>
+      </nav>
+      </section>
     </ReadState>
     {cleanupDocument&&data?.canCleanup===true&&<dialog className="portal-document-delete-dialog" ref={dialog=>{if(dialog&&!dialog.open)dialog.showModal();}}
       aria-labelledby="document-cleanup-title" onCancel={event=>{event.preventDefault();event.stopPropagation();if(!deleting.current)setCleanupId(null);}}>

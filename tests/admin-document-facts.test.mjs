@@ -35,6 +35,41 @@ test('stored amounts appear in the read-only detail, with unknown and zero kept 
   assert.equal(documentPaymentLabel('draft'),'Unbekannt');
 });
 
+test('document list indexes only order numbers backed by accessible links',async()=>{
+  const rows={
+    documents:[{id:'one',kind:'expense_receipt'},{id:'two',kind:'expense_receipt'},{id:'three',kind:'other'}],
+    document_links:[
+      {document_id:'one',subject_type:'order',subject_id:'order-a'},
+      {document_id:'one',subject_type:'business_expense',subject_id:'expense'},
+      {document_id:'two',subject_type:'financial_event',subject_id:'event'},
+    ],
+    business_expenses:[{id:'expense',order_id:'order-a'}],
+    financial_events:[{id:'event',order_id:'order-b'}],
+    orders:[{id:'order-a',order_number:'BEST-A'},{id:'order-b',order_number:'BEST-B'},{id:'unlinked',order_number:'NOT-RETURNED'}],
+  };
+  const route=load('app/api/admin/documents/route.ts',{
+    '../../../../lib/adminActionRoute.ts':{requireAdminIdentity:async(_,cap)=>{
+      assert.equal(cap,'read_sensitive');
+      return {ok:true,identity:{role:'viewer'}};
+    }},
+    '../../../../lib/adminPortalRead.ts':{readPortalPages:async(_,table,filter)=>{
+      let values=rows[table];
+      filter?.({in(key,ids){values=values.filter(row=>ids.includes(row[key]));return this;}});
+      return values;
+    }},
+    '../../../../lib/supabaseAdmin':{getSupabaseAdmin:()=>({})},
+    '../../../../lib/adminPortalModel.ts':model,
+  });
+  const response=await route.POST(new Request('http://localhost/api/admin/documents',{
+    method:'POST',body:JSON.stringify({action:'list'}),
+  }));
+  assert.equal(response.status,200);
+  const result=await response.json();
+  assert.deepEqual(result.orderReferences,{one:['BEST-A'],two:['BEST-B']});
+  assert.equal(result.documents.length,3);
+  assert.equal(result.canCleanup,false);
+});
+
 test('accounting context is role checked and follows only explicit IDs',async()=>{
   const doc='10000000-0000-4000-8000-000000000001';
   let allowed=false;

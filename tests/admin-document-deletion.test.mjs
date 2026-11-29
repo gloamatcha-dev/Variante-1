@@ -32,6 +32,7 @@ function portal(canCleanup=true,links=[],documentOverrides={}){
       portalRequest:async(_,request)=>requests.push(request),
       usePortalRead:()=>({data:{documents:[row],links,canCleanup},refresh:()=>refreshes++})};
     if(name.includes('adminPortalModel'))return {text:String,date:String,label:String};
+    if(name==='../lib/documentList.ts')return require(name);
     if(name.startsWith('.'))return {AdminDocumentFacts:noop};
     return require(name);
   }});
@@ -45,19 +46,25 @@ function find(node,match){
   return match(node)?node:find(node.props?.children,match);
 }
 const byType=type=>node=>node.type===type;
+const deleteAction=app=>find(find(app.render(),byType(RecordDetails)),
+  node=>node.type==='button'&&Array.isArray(node.props.children)&&node.props.children.includes(' Löschen'));
+function open(app){
+  find(app.render(),byType(BusinessTable)).props.onOpen(app.row);
+}
 
 test('cancel keeps the document; confirm removes it from stale list and closes its details',async()=>{
   const app=portal();
   const table=()=>find(app.render(),byType(BusinessTable));
-  table().props.onOpen(app.row);
-  table().props.rowActions(app.row).props.onClick();
+  assert.equal(table().props.rowActions,undefined);
+  open(app);
+  deleteAction(app).props.onClick();
   const dialog=()=>find(app.render(),byType('dialog'));
   assert.equal(find(dialog(),byType('h2')).props.children,app.row.title);
   find(dialog(),node=>node.props?.children==='Abbrechen').props.onClick();
   assert.equal(dialog(),undefined);
   assert.equal(app.requests.length,0);
   assert.equal(table().props.rows.length,1);
-  table().props.rowActions(app.row).props.onClick();
+  deleteAction(app).props.onClick();
   await find(dialog(),byType('form')).props.onSubmit({preventDefault(){},currentTarget:{}});
   assert.equal(app.requests.length,1);
   assert.equal(app.requests[0].action,'cleanup_document');
@@ -69,9 +76,11 @@ test('cancel keeps the document; confirm removes it from stale list and closes i
 
 test('viewer has no delete action and a linked document has no confirmation form',()=>{
   const viewer=portal(false);
-  assert.equal(find(viewer.render(),byType(BusinessTable)).props.rowActions(viewer.row),false);
+  open(viewer);
+  assert.equal(deleteAction(viewer),undefined);
   const owner=portal(true,[{document_id:'fixture',subject_type:'financial_event'}]);
-  find(owner.render(),byType(BusinessTable)).props.rowActions(owner.row).props.onClick();
+  open(owner);
+  deleteAction(owner).props.onClick();
   const dialog=find(owner.render(),byType('dialog'));
   assert.match(find(dialog,byType('p')).props.children,/Buchung verkn/);
   assert.equal(find(dialog,byType('form')),undefined);
@@ -79,7 +88,8 @@ test('viewer has no delete action and a linked document has no confirmation form
 
 test('an expense receipt requires original review and a reason even with currency present',()=>{
   const app=portal(true,[],{kind:'expense_receipt',currency:'EUR'});
-  find(app.render(),byType(BusinessTable)).props.rowActions(app.row).props.onClick();
+  open(app);
+  deleteAction(app).props.onClick();
   const dialog=find(app.render(),byType('dialog'));
   assert.equal(dialog.props.className,'portal-document-delete-dialog');
   assert.ok(find(dialog,node=>typeof node.props?.children==='string'&&node.props.children.startsWith('Original zur')));
