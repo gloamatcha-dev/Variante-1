@@ -44,7 +44,7 @@ const documentLinkLabels:Record<string,string>={
   annual_plan:'Jahresplan',subscription:'Abonnement',b2b_agreement:'B2B-Vertrag',b2b_delivery:'B2B-Lieferung',
 };
 
-export function AdminPortalDocuments(){
+export function AdminPortalDocuments({onReviewExpense}:{onReviewExpense?:()=>void}={}){
   const {data,error,refresh}=usePortalRead('/api/admin/documents',{action:'list'});
   const [selectedId,setSelectedId]=useState<string|null>(null),[form,setForm]=useState(false);
   const [notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
@@ -94,7 +94,7 @@ export function AdminPortalDocuments(){
   const cleanupBlock=(row:PortalRow)=>{
     if(links.some(link=>link.document_id===row.id&&link.subject_type!=='business_expense'))
       return 'Der Beleg ist mit einem geschützten Geschäftsvorgang oder einer Finanzbuchung verknüpft.';
-    if(row.external_reference||row.payment_status&&row.payment_status!=='unpaid')
+    if(row.external_reference)
       return 'Das Dokument enthält einen geschützten Zahlungs- oder Geschäftsnachweis.';
     const reasons:string[]=[];
     if(row.kind!=='other'&&row.kind!=='expense_receipt')reasons.push('Geschützte Belegart');
@@ -108,6 +108,11 @@ export function AdminPortalDocuments(){
   };
   const blockReason=cleanupDocument?cleanupBlock(cleanupDocument):null;
   const requiresOriginalReview=cleanupDocument?.kind==='expense_receipt'&&!cleanupDocument.cleanup_operation_id;
+  const duplicateCandidates=requiresOriginalReview&&cleanupDocument.issuer&&cleanupDocument.invoice_number
+    ? docs.filter(row=>row.id!==cleanupDocument.id&&row.kind==='expense_receipt'&&!row.cleanup_operation_id&&row.storage_path&&
+      String(row.issuer??'').trim().toLowerCase()===String(cleanupDocument.issuer).trim().toLowerCase()&&
+      ['invoice_number','issued_on','currency','gross_cents','net_cents','tax_cents'].every(key=>(row[key]??null)===(cleanupDocument[key]??null)))
+    : [];
   const deleteButton=(row:PortalRow)=>data?.canCleanup===true&&
     <button type="button" disabled={busy} onClick={()=>{setCleanupError('');setReviewedOriginalId(null);setCleanupId(String(row.id));}}>
       <span aria-hidden="true">🗑︎</span> Löschen
@@ -443,6 +448,7 @@ export function AdminPortalDocuments(){
         try{
           const result=await portalRequest(endpoint,{action:'cleanup_document',id,confirmed:true,
             resume:Boolean(cleanupDocument.cleanup_operation_id),disposition:values.get('disposition'),
+            retainedDocumentId:values.get('retainedDocumentId'),noSeparatePayment:values.get('noSeparatePayment')==='yes',
             originalReviewed:requiresOriginalReview&&values.get('originalReviewed')==='yes',review:values.get('review')});
           setRemovedIds(ids=>[...ids,id]);
           setSelectedId(current=>current===id?null:current);
@@ -452,17 +458,30 @@ export function AdminPortalDocuments(){
         }finally{deleting.current=false;setBusy(false);refresh();}
       }}>
         <p>{cleanupDocument.cleanup_operation_id?'Die begonnene Löschung wird fortgesetzt.':'Möchtest du dieses Dokument endgültig löschen? Die ausschließlich daraus erzeugte Ausgabenbuchung und zugehörige Verknüpfungen werden ebenfalls entfernt. Diese Aktion kann nicht rückgängig gemacht werden.'}</p>
-        {cleanupError&&<p role="alert">{cleanupError}</p>}
+        {cleanupError&&<><p role="alert">{cleanupError}</p>
+          {expenseDocumentIds.has(cleanupDocument.id)&&onReviewExpense&&!cleanupDocument.cleanup_operation_id&&<>
+            <p>Ist eine Ausgabe fehlerhaft, kann sie nach Prüfung separat über die dokumentierte Stornierung korrigiert werden. Der Originalbeleg bleibt erhalten.</p>
+            <button type="button" onClick={()=>{setCleanupId(null);onReviewExpense();}}>Ausgabe prüfen</button>
+          </>}
+        </>}
         {!cleanupDocument.cleanup_operation_id&&<>
           {requiresOriginalReview&&<>
             <button type="button" disabled={busy} onClick={()=>void download(String(cleanupDocument.id),true)}>Original zur Prüfung herunterladen</button>
             <label><input name="originalReviewed" type="checkbox" value="yes" required disabled={reviewedOriginalId!==cleanupDocument.id}/>
-              Ich habe das Original geprüft. Das Dokument muss nicht aufbewahrt werden.</label>
+              Ich habe den Beleg geprüft. Bei einer Doppelerfassung habe ich ihn mit dem aufzubewahrenden Original abgeglichen.</label>
           </>}
           <label>Nachgewiesene Herkunft<select name="disposition" required defaultValue="">
             <option value="">Bitte wählen</option><option value="synthetic">Synthetischer Testbeleg</option>
             <option value="draft">Verwerfbarer Entwurf</option>
+            {duplicateCandidates.length>0&&<option value="duplicate">Doppelerfassung eines vorhandenen Originals</option>}
           </select></label>
+          {duplicateCandidates.length>0&&<label>Aufzubewahrendes Original (bei Doppelerfassung)
+            <select name="retainedDocumentId" defaultValue=""><option value="">Bitte wählen</option>
+              {duplicateCandidates.map(row=><option key={String(row.id)} value={String(row.id)}>{text(row.title)} · {date(row.issued_on)} · {text(row.invoice_number)}</option>)}
+            </select>
+          </label>}
+          {requiresOriginalReview&&<label><input name="noSeparatePayment" type="checkbox" value="yes"/>
+            Ich habe die Zahlungsnachweise geprüft. Zu der zu löschenden Erfassung gehört keine eigene tatsächliche Zahlung.</label>}
           <label>Nachweis zur Herkunft und Aufbewahrungsfreiheit<textarea name="review" required minLength={15} maxLength={requiresOriginalReview?400:450}/></label>
         </>}
         <div className="portal-document-delete-actions">

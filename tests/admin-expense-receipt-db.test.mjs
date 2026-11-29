@@ -65,7 +65,7 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
       create table public.business_expenses(id uuid primary key default gen_random_uuid(), occurred_on date, category text,order_id uuid,
         description text,gross_cents int,vat_cents int,channel text,payment_status text,vendor text,note text,created_by uuid);
       create table public.document_links(document_id uuid references public.documents on delete cascade,subject_type text,subject_id uuid, primary key(document_id,subject_type,subject_id));
-      create table public.admin_activity_log(module text,action text,entity_type text,entity_id text,operation_id uuid,metadata jsonb);
+      create table public.admin_activity_log(module text,action text,entity_type text,entity_id text,operation_id uuid,metadata jsonb,created_at timestamptz default now());
       create function public.record_admin_activity(uuid,text,text,text,text,text,uuid,jsonb) returns void
         language sql as $$insert into public.admin_activity_log values($2,$3,$4,$5,$7,$8)$$;
       insert into public.documents values
@@ -152,25 +152,35 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     exec(sql('20261121230235_accounting_document_cleanup.sql').split('create function public.admin_document_cleanup_v1')[0]
       .replace('begin;','').replace('alter table public.documents add column cleanup_operation_id uuid;',''));
     exec(sql('20261126003453_synthetic_expense_receipt_cleanup.sql').match(/create function public.guard_document_cleanup_reference\([\s\S]*?\n\$\$;/)[0]);
-    exec(sql('20261129230000_document_cleanup_owned_expense.sql'));
     const cleaned='00000000-0000-4000-8000-000000000030';
     const draft='00000000-0000-4000-8000-000000000031';
+    const historical='00000000-0000-4000-8000-000000000032';
+    const duplicate='00000000-0000-4000-8000-000000000033';
     const checksum='a'.repeat(64);
     const objectPath=id=>id+'/original.pdf';
     const reason='synthetic-original:'+checksum+' | This fixture is synthetic and needs no retention';
-    const cleanup=(id,step='start',operation='null',who=actor)=>
-      `select public.admin_document_cleanup_v1('${who}','${id}','${step}','${reason}',${operation})`;
+    const cleanup=(id,step='start',operation='null',who=actor,proof=reason)=>
+      `select public.admin_document_cleanup_v1('${who}','${id}','${step}','${proof}',${operation})`;
+    const expenseFrom=(id,gross,tax,date)=>
+      `select public.admin_assign_expense_receipt_v1('${actor}','${id}',null,'general',null,'${JSON.stringify({gross,tax,date})}')`;
     exec(`
       insert into documents(id,kind,title,issued_on,gross_cents,currency,storage_path,file_sha256) values
         ('${cleaned}','expense_receipt','Mistaken receipt','2026-09-10',2000,'EUR','${objectPath(cleaned)}','${checksum}'),
-        ('${draft}','other','Unlinked draft',null,null,null,'${objectPath(draft)}','${checksum}');
+        ('${draft}','other','Unlinked draft',null,null,null,'${objectPath(draft)}','${checksum}'),
+        ('${historical}','expense_receipt','Historical receipt','2026-09-11',3300,'EUR','${objectPath(historical)}','${checksum}'),
+        ('${duplicate}','expense_receipt','Duplicate receipt','2026-10-01',11900,'EUR','${objectPath(duplicate)}','${checksum}');
       update documents set file_sha256='${checksum}',storage_path=id::text||'/original.pdf' where id in ('${september}','${october}');
-      insert into storage.objects values ('gloa-finance-documents','${objectPath(cleaned)}'),('gloa-finance-documents','${objectPath(draft)}');
+      update documents set issuer='Supplier',invoice_number='R-10',net_cents=10000,tax_cents=1900
+        where id in ('${october}','${duplicate}');
+      insert into storage.objects select 'gloa-finance-documents',storage_path from documents where file_sha256 is not null;
     `);
-    const automatic=exec(`select public.admin_assign_expense_receipt_v1('${actor}','${cleaned}',null,'general',null,'{"gross":2000,"tax":null,"date":"2026-09-10"}')`);
+    const historicalExpense=exec(expenseFrom(historical,3300,null,'2026-09-11'));
+    exec(`update business_expenses set payment_status='paid' where id='${historicalExpense}'`);
+    exec(sql('20261129230000_document_cleanup_owned_expense.sql'));
+    const automatic=exec(expenseFrom(cleaned,2000,null,'2026-09-10'));
     assert.match(query(cleanup(cleaned,'start','null',viewer)).stderr,/cleanup_forbidden/);
     assert.match(query(cleanup(october)).stderr,/expense_origin_unknown/);
-    assert.match(query(cleanup(september)).stderr,/protected_evidence/);
+    assert.match(query(cleanup(september)).stderr,/payment_review_required/);
     exec("insert into general_cost_period_coverage values ('2026-09-01')");
     assert.match(query(cleanup(cleaned)).stderr,/period_protected/);
     exec('delete from general_cost_period_coverage');
@@ -191,20 +201,42 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     assert.deepEqual(JSON.parse(exec(cleanup(cleaned,'finish',op))),{completed:true,expense_removed:true});
     assert.equal(exec(`select count(*) from document_links where document_id='${cleaned}' or subject_id='${automatic}'`),'0');
     assert.equal(exec(`select count(*) from documents where id='${cleaned}'`),'0');
-    assert.equal(exec("select sum(gross_cents) from business_expenses"),'17888');
+    assert.equal(exec("select sum(gross_cents) from business_expenses"),'21188');
     assert.equal(exec("select count(*) from financial_events"),'2');
+    assert.match(query(cleanup(historical)).stderr,/payment_review_required/);
+    const attested='no-separate-payment | '+reason;
+    exec(`insert into finance_sync_sources values ('${historicalExpense}')`);
+    assert.match(query(cleanup(historical,'start','null',actor,attested)).stderr,/expense_protected/);
+    exec(`delete from finance_sync_sources where expense_id='${historicalExpense}'`);
+    const historicalOp=JSON.parse(exec(cleanup(historical,'start','null',actor,attested))).operation;
+    exec(`delete from storage.objects where name='${objectPath(historical)}'`);
+    assert.equal(JSON.parse(exec(cleanup(historical,'finish',"'"+historicalOp+"'"))).expense_removed,true);
+    assert.equal(exec("select sum(gross_cents) from business_expenses"),'17888');
     const remaining=JSON.parse(exec('select json_agg(e) from business_expenses e'));
     const survivingReceipts=JSON.parse(exec("select json_agg(d) from documents d where kind='expense_receipt'"));
     const survivingLinks=JSON.parse(exec("select json_agg(document_id) from document_links where subject_type='business_expense'"));
     const refreshed=summarizeExpenseEvidence(survivingReceipts,remaining,new Set(survivingLinks));
     assert.equal(refreshed.expenses.grossCents,17888);
-    assert.equal(refreshed.receipts.grossCents,17888);
+    assert.equal(refreshed.receipts.grossCents,29788);
     assert.equal(refreshed.expenses.count,2);
     assert.equal(summarizeLedger([],remaining).generalCostCents,17888);
     const draftOp=JSON.parse(exec(cleanup(draft))).operation;
     exec(`delete from storage.objects where name='${objectPath(draft)}'`);
     assert.deepEqual(JSON.parse(exec(cleanup(draft,'finish',"'"+draftOp+"'"))),{completed:true,expense_removed:false});
-    assert.equal(exec("select count(*) from admin_activity_log where action='document_cleanup_completed'"),'2');
+    const duplicateExpense=exec(expenseFrom(duplicate,11900,1900,'2026-10-01'));
+    const duplicateReason='no-separate-payment | duplicate-original:'+checksum+':'+october+' | Verified duplicate without separate payment';
+    exec(`update documents set payment_status='paid' where id='${duplicate}'`);
+    assert.match(query(cleanup(duplicate,'start','null',actor,duplicateReason.replace(october,draft))).stderr,/duplicate_unverified/);
+    assert.match(query(cleanup(duplicate,'start','null',actor,duplicateReason.replace('no-separate-payment | ',''))).stderr,/duplicate_unverified/);
+    const duplicateOp=JSON.parse(exec(cleanup(duplicate,'start','null',actor,duplicateReason))).operation;
+    assert.match(query(cleanup(october)).stderr,/retained_original/);
+    assert.match(query(`update business_expenses set gross_cents=1 where id='${existing}'`).stderr,/cleanup_pending/);
+    exec(`delete from storage.objects where name='${objectPath(duplicate)}'`);
+    assert.equal(JSON.parse(exec(cleanup(duplicate,'finish',"'"+duplicateOp+"'"))).expense_removed,true);
+    assert.equal(exec(`select count(*) from business_expenses where id='${duplicateExpense}'`),'0');
+    assert.equal(exec(`select count(*) from storage.objects where name='${objectPath(october)}'`),'1');
+    assert.equal(exec("select sum(gross_cents) from business_expenses"),'17888');
+    assert.equal(exec("select count(*) from admin_activity_log where action='document_cleanup_completed'"),'4');
   } finally {
     if(existsSync(path.join(data,'postmaster.pid'))) ok(run('pg_ctl',['-D',data,'-m','fast','-w','stop']));
     const resolved=realpathSync(dir);
