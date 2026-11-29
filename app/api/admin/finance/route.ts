@@ -106,7 +106,7 @@ export async function POST(request: Request): Promise<Response> {
           paymentIntentId: config.data.known_payment_intent,
           amountCents: config.data.known_amount_cents,
         }, overview && raw.period === 'all' ? null : period);
-      return Response.json({ ok: true, treasury, manualB2bReceivables, b2bPaymentIssues: b2b.error ? null : b2b.count }, {
+      return Response.json({ ok: true, treasury, balanceReadAt:treasury.available?new Date().toISOString():null, manualB2bReceivables, b2bPaymentIssues: b2b.error ? null : b2b.count }, {
         headers: { 'Cache-Control': 'no-store' },
       });
     }

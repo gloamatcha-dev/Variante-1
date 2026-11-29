@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { AdminStripePeriodEvidence } from './AdminFinanceSyncStatus';
 import { date, label, money, type PortalRow } from '../lib/adminPortalModel.ts';
 import type { readExpenseEvidence } from '../lib/adminFinanceOverview.ts';
@@ -21,6 +21,7 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
 }) {
   const query = { ...period, overview: true };
   const { data, error, refresh } = usePortalRead('/api/admin/finance', { ...query, action: 'summary' });
+  const [treasuryRevision,setTreasuryRevision]=useState(0);
   const globalSync = useGlobalStripeSync();
   const syncConfirmed = !globalSync || (!globalSync.error && globalSync.status?.verified === true);
   const summary = guardGlobalFinanceSummary((data?.summary ?? null) as PortalRow | null,syncConfirmed);
@@ -32,13 +33,17 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
   const historicalSnapshots = Number(source?.historicalNoRefundIndication ?? 0);
   const currentSnapshots = Number(source?.localDataWarnings ?? 0) - historicalSnapshots;
   const sync = summary?.stripeSync as PortalRow | undefined;
+  const openExpenses = evidence && evidence.unknownPayment===0
+    ? evidence.open.grossCents ?? (evidence.expenses.count>0&&evidence.open.count===0 ? 0 : null)
+    : null;
+  const treasury=<AdminStripeTreasury key={JSON.stringify([period,treasuryRevision])} period={query} navigate={navigate} compact={!reports}/>;
   const refundTaxKnown = typeof summary?.storedRefundTaxCents === 'number';
 
   return <>
-    <div className="portal-section-head"><h2>{reports?'Auswertungen':'Finanzübersicht'}</h2><button type="button" onClick={refresh}>Aktualisieren</button></div>
+    <div className="portal-section-head"><h2>{reports?'Auswertungen':'Finanzübersicht'}</h2><button type="button" onClick={()=>{refresh();if(!reports)setTreasuryRevision(value=>value+1);}}>Aktualisieren</button></div>
     <ReadState data={data} error={error} retry={refresh}>
       {range && <p className="portal-note">Zeitraum ab {date(range.from)} bis vor {date(range.to)}. Forderungen und Guthaben zeigen den aktuellen Stand.</p>}
-      <section className="admin-data-card admin-finance-section">
+      {reports?<section className="admin-data-card admin-finance-section">
         <h3>Zahlungseingänge und Erstattungen</h3>
         <Metrics items={[[ 'Zahlungseingänge brutto', summary?.incomeCents ], [ 'Erstattungen brutto', summary?.refundCents ], [ 'Erfasste Stripe-Gebühren', summary?.providerFeeCents ]]}/>
         <p className="portal-note">{source?.complete===true&&sync?.verified===true&&syncConfirmed
@@ -48,17 +53,35 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
           <p>Journalbeträge einschließlich bestätigter B2B-Eingänge. Stripe-Auszahlungen sind Umbuchungen. {String(summary?.completeness ?? '')}</p>
           <Metrics items={[[ 'Einnahmen netto', summary?.storedIncomeNetCents ], [ 'Umsatzsteuer auf Einnahmen', summary?.storedIncomeTaxCents ], [ 'Erstattungen netto', summary?.storedRefundNetCents ], [ 'Umsatzsteuer auf Erstattungen', summary?.storedRefundTaxCents ]]}/>
         </details>
-      </section>
-      <details className="admin-data-card admin-finance-section"><summary>Gespeicherte Ausgabenbelege</summary>
+      </section>:<>
+        <section className="admin-data-card admin-finance-section">
+          <h3>Bewegungen im Zeitraum</h3>
+          <Metrics items={[[ 'Zahlungseingänge brutto', summary?.incomeCents ], [ 'Rückerstattungen brutto', summary?.refundCents ],
+            [ 'Erfasste Ausgaben brutto', evidence?.expenses.grossCents ], [ 'Erfasste Providergebühren', summary?.providerFeeCents ],
+            [ 'Offene erfasste Ausgaben', openExpenses ]]}/>
+          <p className="portal-note">{source?.complete===true&&sync?.verified===true&&syncConfirmed
+            ? 'Zahlungsabgleich für den Zeitraum bestätigt.'
+            : 'Erfasste Beträge. Die Vollständigkeit des Zahlungsabgleichs ist für den Zeitraum nicht bestätigt.'}</p>
+        </section>
+        {treasury}
+      </>}
+      <details className="admin-data-card admin-finance-section"><summary>{reports?'Gespeicherte Ausgabenbelege':'Ausgaben und Belege im Detail'}</summary>
+        {!reports&&<p className="portal-note">Als bezahlt erfasste Ausgaben: {money(evidence?.paid.grossCents)}. Der erfasste Status stammt aus der Ausgabenbuchung.</p>}
         {evidence ? <>
           <p>{evidence.receipts.count} Belege, davon {evidence.receipts.linked} mit Verweis auf eine Ausgabenbuchung. Die Belegsumme wird dem Journal nicht hinzugerechnet.</p>
-          <Metrics items={[[ 'Erfasstes Belegnetto', evidence.receipts.netCents ], [ 'Erfasste Belegsteuer', evidence.receipts.taxCents ], [ 'Erfasstes Belegbrutto', evidence.receipts.grossCents ]]}/>
+          {reports?<Metrics items={[[ 'Erfasstes Belegnetto', evidence.receipts.netCents ], [ 'Erfasste Belegsteuer', evidence.receipts.taxCents ], [ 'Erfasstes Belegbrutto', evidence.receipts.grossCents ]]}/>:<p>Belegbrutto: {money(evidence.receipts.grossCents)}. Netto: {money(evidence.receipts.netCents)}. Steuer: {money(evidence.receipts.taxCents)}.</p>}
           {evidence.receipts.missing.some(count => count > 0) && <p>Fehlende Angaben in EUR-Belegen: Netto {evidence.receipts.missing[0]}, Steuer {evidence.receipts.missing[1]}, Brutto {evidence.receipts.missing[2]}. Die Beträge oben sind Teilsummen.</p>}
           {evidence.undatedReceipts > 0 && <p>Belege ohne Datum: {evidence.undatedReceipts}.</p>}
           {evidence.receipts.excludedCurrency > 0 && <p>Belege außerhalb der EUR-Summe (Fremdwährung oder Währung unbekannt): {evidence.receipts.excludedCurrency}.</p>}
         </> : <p>Belegsumme und Verknüpfungen: Unbekannt.</p>}
+        {!reports&&!!evidence?.categories.length&&<BusinessTable rows={evidence.categories} columns={[
+          {key:'category',title:'Kostenkategorie',render:row=>label(row.category)},
+          {key:'netCents',title:'Netto',render:row=>money(row.netCents)},
+          {key:'taxCents',title:'Steuer',render:row=>money(row.taxCents)},
+          {key:'grossCents',title:'Brutto',render:row=>money(row.grossCents)},
+        ]}/>}
       </details>
-      <section className="admin-data-card admin-finance-section">
+      {reports&&<section className="admin-data-card admin-finance-section">
         <h3>Erfasste Ausgaben</h3>
         <Metrics items={[[ 'Ausgaben brutto', evidence?.expenses.grossCents ], [ 'Als bezahlt erfasst', evidence?.paid.grossCents ], [ 'Als offen erfasst', evidence?.open.grossCents ]]}/>
         <p>Nach Datum der Ausgabenbuchung. Der erfasste Zahlungsstatus ist kein zusätzlicher Banknachweis.</p>
@@ -74,7 +97,7 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
             { key:'grossCents', title:'Brutto', render: row => money(row.grossCents) },
           ]}/>
         </details>
-      </section>
+      </section>}
       {reports&&<section className="admin-data-card admin-finance-section">
         <h3>Nach Vertriebskanal</h3>
         <BusinessTable rows={(summary?.channels??[]) as PortalRow[]} columns={[
@@ -102,7 +125,9 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
         </>:<p>Lokaler Abgleich für den Zeitraum unbekannt.</p>}
         <AdminStripePeriodEvidence status={sync}/>
         {typeof summary?.providerFeeCoverageLabel==='string'&&<p>{summary.providerFeeCoverageLabel}</p>}
-        {!refundTaxKnown&&<p>Umsatzsteuer auf Erstattungen: unbekannt.</p>}
+        {!reports&&<Metrics items={[[ 'Einnahmen netto',summary?.storedIncomeNetCents ],[ 'Umsatzsteuer auf Einnahmen',summary?.storedIncomeTaxCents ],[ 'Erstattungen netto',summary?.storedRefundNetCents ],[ 'Umsatzsteuer auf Erstattungen',summary?.storedRefundTaxCents ],[ 'Steuer auf Ausgaben',evidence?.expenses.taxCents ]]}/> }
+        {!reports&&!!evidence?.unknownPayment&&<p>Bei {evidence.unknownPayment} Ausgaben fehlt ein eindeutiger Zahlungsstatus.</p>}
+        {reports&&!refundTaxKnown&&<p>Umsatzsteuer auf Erstattungen: unbekannt.</p>}
         {data?.undatedEvents===null?<p>Buchungen ohne Datum konnten nicht geprüft werden.</p>
           :Number(data?.undatedEvents)>0&&<p>{String(data?.undatedEvents)} Ereignisse sind unter Buchungen ohne bekanntes Datum einsehbar.</p>}
         {(blockers.length>0||missingMonths.length>0)&&<ul>{blockers.map(reason=><li key={reason}>{reason}</li>)}
@@ -111,7 +136,7 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
         {syncDetails}
       </details>
     </ReadState>
-    <AdminStripeTreasury period={query} navigate={navigate}/>
+    {(reports||!data||!!error)&&treasury}
     {footer}
   </>;
 }

@@ -6,6 +6,7 @@ import { AdminStripeReference, stripeLiveDashboardUrl, type FinanceNavigate } fr
 import { BusinessTable, ReadState, usePortalRead } from './AdminPortalShared';
 
 const berlin = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin' });
+const berlinDateTime=new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Berlin'});
 const utc = new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC' });
 const payoutStatus: Record<string, string> = {
   paid: 'Ausgezahlt', pending: 'Ausstehend', in_transit: 'Unterwegs',
@@ -30,7 +31,7 @@ export function formatOutstandingStripeInvoices(invoices: Treasury['invoices'] |
   return [...totals].map(([currency,total])=>amount({amount:total,currency})).join(' · ');
 }
 
-export function AdminStripeTreasury({ period, navigate }: { period: PortalRow; navigate?: FinanceNavigate }) {
+export function AdminStripeTreasury({ period, navigate, compact=false }: { period: PortalRow; navigate?: FinanceNavigate; compact?:boolean }) {
   const { data, error, refresh } = usePortalRead('/api/admin/finance', { ...period, action: 'stripe_treasury' });
   const treasury = data?.treasury as Treasury | undefined;
   const payouts = treasury?.payouts;
@@ -40,22 +41,25 @@ export function AdminStripeTreasury({ period, navigate }: { period: PortalRow; n
     <ReadState data={data} error={error} retry={refresh}>
       <h3>Guthaben und offene Forderungen</h3>
       <dl className="portal-metrics finance-metrics">
-        <div><dt>Aktuell verfügbar bei Stripe</dt><dd>{treasury?.available?.map(amount).join(' · ') ?? 'Unbekannt'}</dd></div>
+        <div><dt>{compact?'Stripe-Saldo':'Aktuell verfügbar bei Stripe'}</dt><dd>{treasury?.available?.map(balance=>
+          compact&&balance.amount<0 ? amount(balance)+' (negativer Saldo)' : amount(balance)).join(' · ') ?? 'Unbekannt'}</dd></div>
         <div><dt>Offene Stripe-Rechnungen</dt><dd>{formatOutstandingStripeInvoices(invoices)}</dd></div>
         <div><dt>Offene manuelle B2B-Aufträge</dt><dd>{manual?amount({amount:manual.remainingCents,currency:'eur'}):'Unbekannt'}</dd></div>
         <div><dt>Bankguthaben</dt><dd>Unbekannt · keine bestätigte Bankdatenquelle</dd></div>
       </dl>
+      {compact&&treasury?.available?.some(balance=>balance.amount<0)&&<p className="portal-note">Ein negativer Stripe-Saldo ist kein Auszahlungsbetrag.</p>}
+      {compact&&typeof data?.balanceReadAt==='string'&&<p className="portal-note">Stripe-Saldo abgerufen am {berlinDateTime.format(new Date(data.balanceReadAt))}.</p>}
       <details><summary>Stripe-Auszahlungen im gewählten Zeitraum</summary>
       <p className="portal-note">Nach Erstellungsdatum gefiltert. Status und Ankunftsdatum stammen von Stripe. Die Bankgutschrift ist separat abzugleichen.</p>
       {payouts?.length ? <BusinessTable rows={payouts.map(row => ({
         id: row.id,
         created: berlin.format(row.created * 1000),
-        arrival: row.arrival ? utc.format(row.arrival * 1000) : 'Unbekannt',
+        arrival: compact&&row.status==='failed' ? '—' : row.arrival ? utc.format(row.arrival * 1000) : 'Unbekannt',
         amount: amount(row),
-        status: payoutStatus[row.status],
+        status: compact&&row.status==='failed' ? 'Fehlgeschlagen (keine Auszahlung erfolgt)' : payoutStatus[row.status],
       }))} columns={[
         { key: 'created', title: 'Erstellt' }, { key: 'arrival', title: 'Ankunft laut Stripe' },
-        { key: 'amount', title: 'Betrag' }, { key: 'status', title: 'Status' }, { key: 'id', title: 'Referenz', render: row => {
+        { key: 'amount', title: compact?'Betrag laut Stripe':'Betrag' }, { key: 'status', title: 'Status' }, { key: 'id', title: 'Referenz', render: row => {
           const url = stripeLiveDashboardUrl(row.id);
           return url ? <a href={url} target="_blank" rel="noopener noreferrer">{String(row.id)}</a> : String(row.id);
         } },
@@ -73,7 +77,7 @@ export function AdminStripeTreasury({ period, navigate }: { period: PortalRow; n
       {manual ? <dl className="portal-metrics">
         <div><dt>Ohne Zahlungseingang</dt><dd>{manual.openCount}</dd></div>
         <div><dt>Teilweise bezahlt</dt><dd>{manual.partialCount}</dd></div>
-        <div><dt>Offener Auftragsrest</dt><dd>{amount({ amount: manual.remainingCents, currency: 'eur' })}</dd></div>
+{!compact&&        <div><dt>Offener Auftragsrest</dt><dd>{amount({ amount: manual.remainingCents, currency: 'eur' })}</dd></div>}
       </dl> : <p>Offene manuelle B2B-Aufträge unbekannt.</p>}
       <p className="portal-note">B2B-Zahlungsvorgänge mit Handlungsbedarf im Zahlungsplan: {typeof data?.b2bPaymentIssues === 'number' ? data.b2bPaymentIssues : 'unbekannt'}. Diese Vorgänge können dieselben Rechnungen betreffen und werden beim Forderungsbetrag nicht erneut gezählt.</p>
       </details>

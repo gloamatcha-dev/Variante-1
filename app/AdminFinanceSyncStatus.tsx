@@ -5,7 +5,7 @@ const count=(value:unknown)=>typeof value==='number'?String(value):'unbekannt';
 const money=(value:unknown)=>typeof value==='number'?new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'}).format(value/100):'unbekannt';
 const names:Record<string,string>={payment:'Zahlung',refund:'Refund',payment_fee:'Zahlungsgebühr',usage_fee:'Kontogebühr'};
 const reasons:Record<string,string>={historical_or_closed_period_approval_required:'Historische oder geschlossene Periode: Freigabe erforderlich',accounting_period_unknown:'Buchungsperiode noch nicht freigegeben',record_failed:'Aufzeichnung fehlgeschlagen – Wiederholung ausstehend',queued:'Zur Verarbeitung vorgemerkt',retry:'Wiederholung ausstehend',review:'Freigabe erforderlich'};
-export function AdminFinanceSyncStatus({status,loadDetails,statusError}:{status?:PortalRow;loadDetails?:()=>Promise<PortalRow>;statusError?:string}) {
+export function AdminFinanceSyncStatus({status,loadDetails,statusError,compact=false}:{status?:PortalRow;loadDetails?:()=>Promise<PortalRow>;statusError?:string;compact?:boolean}) {
  const [details,setDetails]=useState<PortalRow|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(false);
  async function inspect(){if(!loadDetails)return;setLoading(true);setError('');try{setDetails(await loadDetails());}catch{setError('Syncdetails konnten nicht geladen werden. Bitte erneut versuchen.');}finally{setLoading(false);}}
  const state=String(status?.state??'unknown');
@@ -13,19 +13,21 @@ export function AdminFinanceSyncStatus({status,loadDetails,statusError}:{status?
  const date=typeof status?.last_success_at==='string'&&Number.isFinite(Date.parse(status.last_success_at))?new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Berlin'}).format(new Date(status.last_success_at)):'noch nicht bestätigt';
  return <section aria-label="Stripe-Synchronisierung"><h3>Stripe-Synchronisierung</h3>
   {statusError&&<p role="alert">{statusError} Letzter bekannter Stand; keine aktuelle Bestätigung.</p>}
-  <p>Letzter abgeschlossener Scan: {berlinSyncTime(status?.last_scan_at)} · Letzter Fehler: {berlinSyncTime(status?.last_failure_at)} {typeof status?.last_failure_code==='string'?status.last_failure_code:''}</p>
+  {!compact&&<><p>Letzter abgeschlossener Scan: {berlinSyncTime(status?.last_scan_at)} · Letzter Fehler: {berlinSyncTime(status?.last_failure_at)} {typeof status?.last_failure_code==='string'?status.last_failure_code:''}</p>
   <p>{labels[state]??'Abgleich unbekannt'} · Letzter erfolgreicher Abgleich: {date}</p>
   <p className="portal-note">Dieser Status beschreibt den Stripe-Abgleich. Ob Gebühren, Kosten und Steuern im gewählten Zeitraum vollständig belegt sind, zeigt die Finanzübersicht separat.</p>
   <p>{!statusError&&status?.verified===true
    ? <>Stripe-Zahlungen, Refunds und Gebühren im Prüfbereich abgeglichen: {berlinSyncTime(status.verified_from)} bis {berlinSyncTime(status.verified_to)}.</>
    : <>Aktuelle Stripe-Abdeckung nicht bestätigt.{!statusError&&typeof status?.verified_from==='string'&&typeof status?.verified_to==='string'&&<> Letzter geprüfter Bereich: {berlinSyncTime(status.verified_from)} bis {berlinSyncTime(status.verified_to)}.</>}</>}</p>
-  <p>Die tägliche Prüfung liest die Stripe-Auszahlungsliste. Ein vollständiger Bankabgleich bleibt separat.</p>
+  <p>Die tägliche Prüfung liest die Stripe-Auszahlungsliste. Ein vollständiger Bankabgleich bleibt separat.</p></>}
+  {compact&&<p>Globaler Status: {labels[state]??'Unbekannt'}. Letzter erfolgreicher Lauf: {date}.
+    {typeof status?.last_failure_at==='string'&&<> Letzter protokollierter Fehler: {berlinSyncTime(status.last_failure_at)}.</>}</p>}
   <dl className="portal-metrics">{[['Fehlende Zahlungen','missing_payments'],['Fehlende Refunds','missing_refunds'],['Offene Providergebühren','missing_fees'],['Ungeklärte Abweichungen','unresolved'],['Nicht zugeordnete Ledgerereignisse','unbridged_events'],['Wiederholungsversuche','retry_attempts'],['Dauerhafte Fehler','persistent_failures'],['Offene Finanzwarnungen','open_alerts']].map(([label,key])=><div key={key}><dt>{label}</dt><dd>{count(status?.[key])}</dd></div>)}</dl>
 
-  {(statusError||status?.verified!==true)&&<p role="alert" className="portal-warning">Bei aktiviertem Abgleich kann der nächste geplante Lauf offene Vorgänge erneut prüfen. Bei Freigabehinweisen die Buchungsperiode und den belegten Korrekturvorschlag prüfen lassen. Bei dauerhaften Fehlern READ-Zugang und Serverkonfiguration prüfen.</p>}
-  {status?.stale===true&&<p role="alert" className="portal-warning">{status.berlin_daily_schedule===true?'Für das letzte fällige Sync-Fenster ist kein aktueller Abgleich bestätigt.':'Kein aktueller Abgleich innerhalb von 36 Stunden bestätigt.'}</p>}
+  {!compact&&(statusError||status?.verified!==true)&&<p role="alert" className="portal-warning">Bei aktiviertem Abgleich kann der nächste geplante Lauf offene Vorgänge erneut prüfen. Bei Freigabehinweisen die Buchungsperiode und den belegten Korrekturvorschlag prüfen lassen. Bei dauerhaften Fehlern READ-Zugang und Serverkonfiguration prüfen.</p>}
+  {!compact&&status?.stale===true&&<p role="alert" className="portal-warning">{status.berlin_daily_schedule===true?'Für das letzte fällige Sync-Fenster ist kein aktueller Abgleich bestätigt.':'Kein aktueller Abgleich innerhalb von 36 Stunden bestätigt.'}</p>}
   {typeof status?.historical_retry_jobs==='number'&&status.historical_retry_jobs>0&&<p>Historisch getrennt: {count(status.historical_retry_jobs)} offene Jobs, {count(status.historical_retry_attempts)} Wiederholungsversuche. Operative Kennzahlen führen diese Jobs separat.</p>}
-  {typeof status?.unknown_refund_tax==='number'&&status.unknown_refund_tax>0&&<p className="portal-warning">Bei {String(status.unknown_refund_tax)} Refunds ist die Steuerzuordnung noch unbekannt. Der Stripe-Abgleich ersetzt keine Steuerfreigabe.</p>}
+  {!compact&&typeof status?.unknown_refund_tax==='number'&&status.unknown_refund_tax>0&&<p className="portal-warning">Bei {String(status.unknown_refund_tax)} Refunds ist die Steuerzuordnung noch unbekannt. Der Stripe-Abgleich ersetzt keine Steuerfreigabe.</p>}
   {loadDetails&&<button type="button" disabled={loading} onClick={()=>void inspect()}>{loading?'Details werden geladen …':'Offene Vorgänge prüfen'}</button>}
   {error&&<p role="alert">{error}</p>}
   {details&&<div><p>Maximal 100 offene Vorgänge je Liste. Die Prüfung löst keine Buchung aus.</p>

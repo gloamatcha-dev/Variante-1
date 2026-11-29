@@ -92,3 +92,64 @@ test('all-time export and journal read use the selected scope rather than fallin
   assert.equal((await request('list')).status,200);
   assert.deepEqual(calls[1],['not','occurred_on','is',null]);
 });
+
+test('overview distinguishes no recorded open expenses from unknown data and refreshes both reads',()=>{
+  const group={count:24,grossCents:79056};
+  const evidence={expenses:group,paid:group,open:{count:0,grossCents:null},unknownPayment:0,categories:[],
+    receipts:{count:24,linked:24,grossCents:79056,missing:[0,0,0]}};
+  let value=evidence,rev=0,reads=0,request;
+  const Treasury=()=>null;
+  const {FinanceOverview}=load('app/FinanceOverview.tsx',{
+    react:{useState:()=>[rev,callback=>{rev=callback(rev);}]},
+    '../lib/adminPortalModel.ts':model,'../lib/globalFinanceSync.ts':global,
+    './AdminFinanceSyncStatus':{AdminStripePeriodEvidence:()=>null},'./AdminStripeTreasury':{AdminStripeTreasury:Treasury},
+    './AdminGlobalStripeSync':{useGlobalStripeSync:()=>null},
+    './AdminPortalShared':{ReadState:({children})=>children,BusinessTable:()=>null,
+      usePortalRead:(_,body)=>{request=body;return{data:{summary:{incomeCents:84127,refundCents:84127},expenseEvidence:value},
+        refresh:()=>reads++};}},
+  });
+  const props={period:{period:'year'}};
+  const render=()=>FinanceOverview(props);
+  const find=(node,predicate)=>{
+    if(Array.isArray(node))return node.map(child=>find(child,predicate)).find(Boolean);
+    if(!node||typeof node!=='object')return;
+    return predicate(node)?node:find(node.props?.children,predicate);
+  };
+  const treasuryKey=()=>find(render(),node=>node.type===Treasury).key;
+  const old=treasuryKey();
+  find(render(),node=>node.type==='button'&&node.props.children==='Aktualisieren').props.onClick();
+  assert.equal(reads,1);
+  assert.notEqual(treasuryKey(),old);
+  assert.equal(request.period,'year');
+  let html=renderToStaticMarkup(render());
+  assert.match(html,/Offene erfasste Ausgaben<\/dt><dd>0,00/);
+  assert.equal((html.match(/841,27/g)??[]).length,2);
+  assert.equal((html.match(/Datenqualit.t und fehlende Nachweise/g)??[]).length,1);
+  assert.match(html,/<details[^>]*><summary>Ausgaben und Belege im Detail/);
+  for(const missing of [null,{...evidence,unknownPayment:1},{...evidence,expenses:{count:0}}]){
+    value=missing;html=renderToStaticMarkup(render());
+    assert.match(html,/Offene erfasste Ausgaben<\/dt><dd>unbekannt/);
+  }
+});
+
+test('negative Stripe readings retain their sign and a failed payout has no actual arrival date',()=>{
+  const {AdminStripeTreasury}=load('app/AdminStripeTreasury.tsx',{
+    './AdminStripeReference':{stripeLiveDashboardUrl:()=>null},
+    './AdminPortalShared':{
+      ReadState:({children})=>children,
+      BusinessTable:({rows})=>React.createElement('div',null,JSON.stringify(rows)),
+      usePortalRead:()=>({data:{balanceReadAt:'2026-11-29T13:00:00Z',treasury:{
+        available:[{amount:-2824,currency:'eur'}],invoices:[],
+        payouts:[{id:'fixture',amount:-1787,currency:'eur',status:'failed',created:1791165683,arrival:1791244800}],
+      }}}),
+    },
+  });
+  const html=renderToStaticMarkup(React.createElement(AdminStripeTreasury,{period:{period:'all'},compact:true}));
+  assert.match(html,/-28,24\s+€ \(negativer Saldo\)/);
+  assert.match(html,/kein Auszahlungsbetrag/);
+  assert.match(html,/Stripe-Saldo abgerufen am/);
+  assert.match(html,/-17,87\s+€/);
+  assert.match(html,/Fehlgeschlagen \(keine Auszahlung erfolgt\)/);
+  assert.match(html,/arrival&quot;:&quot;—&quot;/);
+  assert.match(html,/<details><summary>Stripe-Auszahlungen/);
+});

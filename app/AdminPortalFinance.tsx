@@ -13,7 +13,7 @@ import { BusinessContext, BusinessTable, Chip, Period, ReadState, RecordDetails,
 export function AdminPortalFinance({tab,onTab,onSessionLost,onCreator,navigate,initialFilter=""}:{tab:string;onTab:(tab:string)=>void;onSessionLost:()=>void;onCreator?:()=>void;navigate?:FinanceNavigate;initialFilter?:string}){
   const [period,setPeriod]=useState<PortalRow>({period:'month'});
   const sync=useGlobalStripeSync();
-  const syncDetails=<AdminFinanceSyncStatus status={sync?.status??undefined} statusError={sync?.error}
+  const syncDetails=<AdminFinanceSyncStatus compact={tab==="ÜBERSICHT"} status={sync?.status??undefined} statusError={sync?.error}
     loadDetails={()=>portalRequest('/api/admin/finance',{action:'sync_details'})}/>;
   const book=tab==='BUCHUNGEN'||tab==='EINNAHMEN';
   return <>
