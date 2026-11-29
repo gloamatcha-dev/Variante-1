@@ -8,9 +8,10 @@ import {readAdminFinanceSyncStatus} from './adminFinanceSyncStatus.ts';
 import {financeRefundEvidence} from './financeRefundEvidence.ts';
 import {readHistoricalRefundTaxEvidence,withHistoricalRefundTaxEvidence} from './historicalRefundTaxEvidence.ts';
 import type {PortalRow} from './adminPortalModel.ts';
+import {isHistoricalShopTest, matchesFinanceDataScope, type FinanceDataScope} from './historicalShopTests.ts';
 
 /** Shared authoritative, read-only Finance basis for Finance and Dashboard. */
-export async function readFinanceSummary(admin: SupabaseClient, period: ReturnType<typeof portalPeriod>) {
+export async function readFinanceSummary(admin: SupabaseClient, period: ReturnType<typeof portalPeriod>, scope:FinanceDataScope='all') {
   const scanModesEnabled=process.env.FINANCE_SCAN_MODES_ENABLED==='true';
   const evidenceRead=readHistoricalRefundTaxEvidence(admin);
   const [baseRead,statusRead,periodRead,modesRead]=await Promise.allSettled([
@@ -38,6 +39,7 @@ export async function readFinanceSummary(admin: SupabaseClient, period: ReturnTy
   };
   // Independent source reads catch legacy payments omitted from financial_events.
   // Failure must not turn an empty ledger into a certified zero month.
+  let historicalTestCoverage: (ReturnType<typeof financeSourceCoverage>&{shopOrders:number;annualPlans:number})|null=null;
   try {
     const [orders, plans, attempts, ledger, sourceEvidence] = await Promise.all([
       readPortalPages(admin, 'orders', q => q.in('payment_status', ['paid','partially_refunded','refunded']), 'id', 'id,checkout_attempt_id,placed_at,payment_status,total_gross_cents,refunded_total_cents,refund_updated_at'),
@@ -49,21 +51,48 @@ export async function readFinanceSummary(admin: SupabaseClient, period: ReturnTy
     const deliveries = new Set(attempts.map(a => a.id));
     const reconciledIds=new Set(Array.isArray(cash?.bridges)?cash.bridges.map((r:Record<string,unknown>)=>r.event_id):[]);
     const refundFacts=financeRefundEvidence(sourceEvidence);
-    const withRefundFacts=(row:PortalRow,kind:string)=>{const fact=refundFacts.get(kind+':'+row.id);return {...row,source_kind:kind,
+    const withRefundFacts=(row:PortalRow,kind:string):PortalRow=>{const fact=refundFacts.get(kind+':'+row.id);return {...row,source_kind:kind,
       ...(fact?{verified_refund_total_cents:fact.total,verified_refund_updated_at:fact.at}:{})};};
-    basis.sourceCoverage = financeSourceCoverage([
+    const sources=[
       ...orders.filter(o => !deliveries.has(o.checkout_attempt_id)).map(o => withRefundFacts(o,'order')),
       ...plans.map(p => withRefundFacts(p,'annual')),
-    ], ledger.map(e=>({...e,reconciled_source:reconciledIds.has(e.id)})), period);
+    ];
+    const linkedLedger=ledger.map(e=>({...e,reconciled_source:reconciledIds.has(e.id)}));
+    const testSources=sources.filter(row=>isHistoricalShopTest(row.source_kind,row.id));
+    const berlinDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'});
+    const inPeriod=(timestamp:unknown)=>{
+      if(typeof timestamp!=='string'||!Number.isFinite(Date.parse(timestamp)))return false;
+      const day=berlinDay.format(new Date(timestamp));
+      return day>=period.from&&day<period.to;
+    };
+    historicalTestCoverage={
+      ...financeSourceCoverage(testSources,linkedLedger,period),
+      shopOrders:orders.filter(row=>isHistoricalShopTest('order',row.id)&&inPeriod(row.placed_at)).length,
+      annualPlans:plans.filter(row=>isHistoricalShopTest('annual',row.id)&&inPeriod(row.purchased_at)).length,
+    };
+    basis.sourceCoverage=scope==='test'?historicalTestCoverage:financeSourceCoverage(
+      scope==='business'?sources.filter(row=>!isHistoricalShopTest(row.source_kind,row.id)):sources,linkedLedger,period);
   } catch {
     basis.sourceCoverage = {status:'unavailable',complete:false,missingPayments:0,missingRefunds:0,conflicts:0};
   }
-  const events=withHistoricalRefundTaxEvidence(basis.events,historicalEvidence);
+  const filtered=basis.events.filter(row=>matchesFinanceDataScope(row,scope));
+  const events=withHistoricalRefundTaxEvidence(filtered,historicalEvidence);
   const summary = summarizeLedger(events, basis.expenses, basis.providerEvidence, basis);
+  if(scope==='test'||filtered.length!==basis.events.length){
+    summary.contributionComplete=false;
+    summary.contributionMarginCents=null;
+    summary.resultComplete=false;
+    summary.resultCents=null;
+    summary.costBlockers.push('Ein Ergebnis ist für die getrennte Sicht ohne vollständige Kostenzuordnung nicht bestätigt.');
+  }
   const sync=financeSyncCoverage(syncStatus,period);
   const cashCoverage=financeSyncCoverage(cash?{...sync.status,state:cash.unresolved===0?'complete':'attention',last_success_at:cash.last_scan_at,verified_from:cash.cash_from,verified_to:cash.cash_to,missing_payments:0,missing_refunds:0,missing_fees:0,persistent_failures:0,unbridged_events:0}:null,period);
   const cashVerified=sync.verified&&cashCoverage.verified&&Date.parse(String(cash?.cash_to))<=Date.parse(String(sync.asOf));
-  const monitoredSummary={...summary,ledgerPeriod:period,stripeSync:{...sync.status,verified:sync.verified,stale:sync.stale,asOf:sync.asOf,
+  const incompleteScopedRead=scope!=='all'&&(!basis.sourceCoverage?.complete||!sync.verified);
+  const monitoredSummary={...summary,
+    incomeCents:incompleteScopedRead&&!events.some(row=>row.direction==='inflow')?null:summary.incomeCents,
+    refundCents:incompleteScopedRead&&!events.some(row=>row.kind==='refund')?null:summary.refundCents,
+    ledgerPeriod:period,stripeSync:{...sync.status,verified:sync.verified,stale:sync.stale,asOf:sync.asOf,
     coveredFrom:sync.coveredFrom,coveredTo:sync.coveredTo,cashVerified,cashFrom:cashCoverage.coveredFrom,cashAsOf:cashCoverage.coveredTo,
     cashIncomeCents:cashVerified?cash?.income_cents:null,cashRefundCents:cashVerified?cash?.refund_cents:null,
     cashFeeCents:cashVerified?cash?.fee_cents:null,cashUsageCents:cashVerified?cash?.usage_cents:null,approvedCorrections:cash?.corrections??null,
@@ -77,5 +106,5 @@ export async function readFinanceSummary(admin: SupabaseClient, period: ReturnTy
   }
   const missingFulfilments = basis.subjects.filter(subject =>
     !costCompleteness([subject], basis.coverage, [], []).directComplete);
-  return { basis, summary:monitoredSummary, missingFulfilments };
+  return { basis, events:filtered, historicalTestCoverage, summary:monitoredSummary, missingFulfilments };
 }

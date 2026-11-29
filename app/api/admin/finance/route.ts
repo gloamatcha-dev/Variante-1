@@ -6,6 +6,8 @@ import { requireAdminIdentity } from "../../../../lib/adminActionRoute.ts";
 import { financeTreasuryRead, readAdminStripeTreasury } from '../../../../lib/adminStripeTreasury.ts';
 import { readManualB2bReceivables } from "../../../../lib/adminManualB2bReceivables.ts";
 import { uuid } from "../../../../lib/adminPortalModel.ts";
+import { readPortalPages } from "../../../../lib/adminPortalRead.ts";
+import { historicalShopTestLabel, matchesFinanceDataScope } from "../../../../lib/historicalShopTests.ts";
 
 type ErrorResponse = { error: string };
 
@@ -36,6 +38,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const raw = body as Record<string, unknown>;
   const { action } = raw;
+  const scope = raw.dataScope === 'business' || raw.dataScope === 'test' ? raw.dataScope : 'all';
   if(action==='cancel_manual_income'){
     const write=await requireAdminIdentity(request,'write');
     if(!write.ok)return write.response;
@@ -116,8 +119,8 @@ export async function POST(request: Request): Promise<Response> {
       return json({ok:true,...result.data},200);
     }
     if (action === "summary" || action === "export" || action === "missing_costs") {
-      const {basis,summary,missingFulfilments:missing}=await readFinanceSummary(admin,period);
-      const {events,expenses}=basis;
+      const {basis,events,summary,historicalTestCoverage,missingFulfilments:missing}=await readFinanceSummary(admin,period,scope);
+      const {expenses}=basis;
       if(action==='missing_costs'){
         return json({ok:true,orders:missing.filter((s:Record<string,unknown>)=>s.kind==='order').map((s:Record<string,unknown>)=>({order_id:s.id,orders:{order_number:s.reference}})),fulfilments:missing,period},200);
       }
@@ -125,19 +128,36 @@ export async function POST(request: Request): Promise<Response> {
         ? await readExpenseEvidence(admin, period, expenses, raw.period === 'all').catch(() => null)
         : undefined;
       const obligations=await admin.from("creator_commissions").select("id",{count:"exact",head:true}).eq("kind","earned").in("payout_state",["pending","eligible","held"]);
-      return json({ok:true,period,summary,expenseEvidence,creatorObligations:obligations.error?null:obligations.count,undatedEvents:basis.undatedEvents,...(action==="export"?{events,expenses}:{})},200);
+      return json({ok:true,period,summary,historicalTestCoverage,expenseEvidence,creatorObligations:obligations.error?null:obligations.count,undatedEvents:basis.undatedEvents,...(action==="export"?{events:events.map(row=>({...row,historical_shop_test:historicalShopTestLabel(row)})),expenses}:{})},200);
     }
     if(action === "list" || action === undefined) {
       const page = typeof raw.page === "number" && Number.isSafeInteger(raw.page) ? Math.max(1,raw.page) : 1;
-      let query = admin.from("financial_events").select("*, orders(order_number,customer_snapshot)",{count:"exact"});
+      const columns="*, orders(order_number,customer_snapshot)";
+      const filter=(source:ReturnType<ReturnType<typeof admin.from>['select']>)=>{
+      let query=source;
       query=raw.undated===true?query.is("occurred_on",null)
         :raw.period==='all'?query.not("occurred_on","is",null)
         :query.gte("occurred_on",period.from).lt("occurred_on",period.to);
       if(["order_payment","annual_prepayment","b2b_settlement","refund","payment_fee","manual_income","manual_b2b_payment"].includes(String(raw.kind)))query=query.eq("kind",raw.kind);
       if(["b2c","b2b","event","internal"].includes(String(raw.channel)))query=query.eq("channel",raw.channel);
-      const {data,error,count}=await query.order("occurred_on",{ascending:false}).order("id").range((page-1)*PAGE_CAP,page*PAGE_CAP-1);
-      if(error)throw new Error("Ledger read failed");
-      const events=(data??[]) as Record<string,unknown>[];
+      return query;
+      };
+      let events:Record<string,unknown>[];
+      let count:number|null;
+      if(scope==='all'){
+        const result=await filter(admin.from("financial_events").select(columns,{count:"exact"}))
+          .order("occurred_on",{ascending:false}).order("id").range((page-1)*PAGE_CAP,page*PAGE_CAP-1);
+        if(result.error)throw new Error("Ledger read failed");
+        events=(result.data??[]) as Record<string,unknown>[];
+        count=result.count;
+      }else{
+        const matching=(await readPortalPages(admin,'financial_events',filter,'id',columns))
+          .filter(row=>matchesFinanceDataScope(row,scope))
+          .sort((a,b)=>String(b.occurred_on??'').localeCompare(String(a.occurred_on??''))||String(a.id).localeCompare(String(b.id)));
+        count=matching.length;
+        events=matching.slice((page-1)*PAGE_CAP,page*PAGE_CAP);
+      }
+      for(const row of events)row.historical_shop_test=historicalShopTestLabel(row);
       const manualIds=events.filter(event=>event.kind==='manual_income').map(event=>event.id);
       if(manualIds.length){
         const [replaced,cancelled]=await Promise.all([

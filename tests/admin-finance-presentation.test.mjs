@@ -75,8 +75,10 @@ test('all-time export and journal read use the selected scope rather than fallin
     '../../../../lib/adminPortalFinance.ts':{portalPeriod},
     '../../../../lib/adminFinanceOverview.ts':{readFinanceHistoryRange:async()=>older},
     '../../../../lib/adminPortalFinanceRead.ts':{readFinanceSummary:async(_,period)=>{
-      calls.push(['summary',period.from,period.to]);return {basis:{events:[],expenses:[]},summary:{}};
+      calls.push(['summary',period.from,period.to]);return {basis:{expenses:[]},events:[],summary:{}};
     }},
+    '../../../../lib/adminPortalRead.ts':require('../lib/adminPortalRead.ts'),
+    '../../../../lib/historicalShopTests.ts':require('../lib/historicalShopTests.ts'),
     '../../../../lib/supabaseAdmin':{getSupabaseAdmin:()=>({from:table=>table==='creator_commissions'
       ? {select(){return this;},eq(){return this;},in(){return {count:0};}} : query})},
     '../../../../lib/adminActionRoute.ts':{requireAdminIdentity:async()=>({ok:true})},
@@ -91,6 +93,51 @@ test('all-time export and journal read use the selected scope rather than fallin
   assert.deepEqual(calls[0],['summary',older.from,older.to]);
   assert.equal((await request('list')).status,200);
   assert.deepEqual(calls[1],['not','occurred_on','is',null]);
+});
+
+test('journal applies scope before pagination and keeps LIVE test fees and original rows',async()=>{
+  const date='2026-10-06';
+  const testPayment={id:'c24cb5db-bd71-4521-9eef-54215dccdce5',kind:'order_payment',channel:'b2c',order_id:'5f550a71-d10a-4ca9-a092-c16b9e59eb74',occurred_on:date};
+  const fee={...testPayment,id:'fee',kind:'payment_fee'};
+  const future={...testPayment,id:'future',order_id:'future-order'};
+  const old={...future,id:'old',occurred_on:'2026-09-30'};
+  const rows=[testPayment,fee,future,old];
+  const {POST}=load('app/api/admin/finance/route.ts',{
+    '../../../../lib/adminPortalFinance.ts':{portalPeriod},
+    '../../../../lib/adminFinanceOverview.ts':{},
+    '../../../../lib/adminPortalFinanceRead.ts':{},
+    '../../../../lib/adminPortalRead.ts':require('../lib/adminPortalRead.ts'),
+    '../../../../lib/historicalShopTests.ts':require('../lib/historicalShopTests.ts'),
+    '../../../../lib/supabaseAdmin':{getSupabaseAdmin:()=>({from:()=>({
+      select(){return this;},
+      gte(_,from){this.from=from;return this;},
+      lt(_,to){this.to=to;return this;},
+      order(){return this;},
+      range(start,end){
+        const data=rows.filter(r=>r.occurred_on>=this.from&&r.occurred_on<this.to);
+        return {data:data.slice(start,end+1).map(row=>({...row})),count:data.length,error:null};
+      },
+    })})},
+    '../../../../lib/adminActionRoute.ts':{requireAdminIdentity:async()=>({ok:true})},
+    '../../../../lib/adminPortalModel.ts':model,
+    '../../../../lib/adminStripeTreasury.ts':{},
+    '../../../../lib/adminManualB2bReceivables.ts':{},
+  });
+  const read=async dataScope=>{
+    const result=await POST(new Request('https://local.invalid/api/admin/finance',{method:'POST',
+      body:JSON.stringify({action:'list',period:'custom',from:'2026-10-01',to:'2026-10-31',dataScope})}));
+    assert.equal(result.status,200);
+    return result.json();
+  };
+  const business=await read('business');
+  assert.equal(business.total,2);
+  assert.deepEqual(business.events.map(row=>row.id),['fee','future']);
+  const test=await read('test');
+  assert.equal(test.total,2);
+  assert.match(test.events.find(row=>row.id===testPayment.id).historical_shop_test,/LIVE-Geldbewegung/);
+  const all=await read('all');
+  assert.equal(all.total,3);
+  assert.equal(all.events.some(row=>row.id===old.id),false);
 });
 
 test('overview distinguishes no recorded open expenses from unknown data and refreshes both reads',()=>{
@@ -176,7 +223,10 @@ test('new finance dashboard retains journal amounts and zeros and keeps technica
   assert.match(html,/Aktueller Stripe-Saldo<\/dt><dd class="finance-negative">-28,24/);
   assert.match(html,/Historische offene Jobs<\/dt><dd>3/);
   assert.doesNotMatch(html,/777,77/);
-  assert.equal((html.match(/<details/g)??[]).length,1);
+  assert.match(html,/Finanzprüfung/);
+  assert.match(html,/Historische Testdaten/);
+  assert.match(html,/<details><summary>Technische Abgleichdetails/);
+  assert.equal((html.match(/<details/g)??[]).length,2);
   assert.doesNotMatch(html,/<details[^>]+ open/);
   assert.equal((html.match(/id="finance-detail-panel"/g)??[]).length,1);
 });

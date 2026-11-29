@@ -6,6 +6,7 @@ import { EXPENSE_CATEGORY_LABEL, isExpenseCategory } from '../lib/financeSummary
 import type { readExpenseEvidence } from '../lib/adminFinanceOverview.ts';
 import type { AdminStripeTreasury as Treasury } from '../lib/adminStripeTreasury.ts';
 import type { readManualB2bReceivables } from '../lib/adminManualB2bReceivables.ts';
+import type { FinanceDataScope } from '../lib/historicalShopTests';
 import { berlinSyncTime, guardGlobalFinanceSummary } from '../lib/globalFinanceSync.ts';
 import { AdminStripeReference, stripeLiveDashboardUrl, type FinanceNavigate } from './AdminStripeReference';
 import { amount, formatOutstandingStripeInvoices } from './AdminStripeTreasury';
@@ -28,9 +29,9 @@ function Facts({items}:{items:ReadonlyArray<readonly [string,ReactNode]>}){
   return <dl className="finance-dashboard-facts">{items.map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>;
 }
 
-export function FinanceDashboard({period,setPeriod,navigate}:{period:PortalRow;setPeriod:(value:PortalRow)=>void;navigate?:FinanceNavigate}){
+export function FinanceDashboard({period,setPeriod,navigate,dataScope='business',scopeControl}:{period:PortalRow;setPeriod:(value:PortalRow)=>void;navigate?:FinanceNavigate;dataScope?:FinanceDataScope;scopeControl?:ReactNode}){
   const query={...period,overview:true};
-  const journal=usePortalRead('/api/admin/finance',{...query,action:'summary'},{freshOnRefresh:true});
+  const journal=usePortalRead('/api/admin/finance',{...query,dataScope,action:'summary'},{freshOnRefresh:true});
   const provider=usePortalRead('/api/admin/finance',{...query,action:'stripe_treasury'},{freshOnRefresh:true});
   const sync=useGlobalStripeSync();
   const summary=guardGlobalFinanceSummary((journal.data?.summary??null) as PortalRow|null,!sync||(!sync.error&&sync.status?.verified===true));
@@ -51,8 +52,8 @@ export function FinanceDashboard({period,setPeriod,navigate}:{period:PortalRow;s
   const selectedRange=end&&Number.isFinite(end.getTime())&&typeof range?.from==='string'
     ? date(range.from)+' – '+utcDate.format(end) : null;
   const values: [string,ReactNode,string?][]=[
-    ['Zahlungseingänge brutto',money(summary?.incomeCents),complete?undefined:'Abdeckung unvollständig'],
-    ['Rückerstattungen brutto',money(summary?.refundCents),complete?undefined:'Abdeckung unvollständig'],
+    [dataScope==='test'?'Test-Zahlungseingänge brutto':'Zahlungseingänge brutto',money(summary?.incomeCents),complete?undefined:'Abdeckung unvollständig'],
+    [dataScope==='test'?'Test-Rückerstattungen brutto':'Rückerstattungen brutto',money(summary?.refundCents),complete?undefined:'Abdeckung unvollständig'],
     ['Erfasste Ausgaben brutto',money(evidence?.expenses.grossCents)],
     ['Erfasste Providergebühren',money(summary?.providerFeeCents),(summary?.providerFeeCoverage as PortalRow|undefined)?.complete===true?undefined:'Abdeckung unvollständig'],
     ['Offene erfasste Ausgaben',money(open)],
@@ -62,9 +63,11 @@ export function FinanceDashboard({period,setPeriod,navigate}:{period:PortalRow;s
     <div className="finance-dashboard-toolbar">
       <Period value={period} onChange={setPeriod} allowAll/>
       <span className="finance-period-range" aria-live="polite">{selectedRange??'Zeitraum noch nicht bestätigt'}</span>
+      {scopeControl}
       <button type="button" onClick={()=>{journal.refresh();provider.refresh();void sync?.refresh();}}>Aktualisieren</button>
       {sync?.compactHeader}
     </div>
+    {dataScope==='test'&&<p className="portal-note">Nur Test-Zahlungen, Test-Erstattungen und zugehörige Providergebühren sind gefiltert. Betriebsausgaben, Guthaben und Forderungen zeigen weiterhin die tatsächlichen Daten.</p>}
     <section aria-label="Finanzkennzahlen">
       <h2>Finanzkennzahlen</h2>
       <dl className="finance-dashboard-cards">{values.map(([title,value,note])=><div key={title}>
@@ -154,13 +157,15 @@ export function FinanceDashboard({period,setPeriod,navigate}:{period:PortalRow;s
     </section>}
     {summary?.resultComplete!==true&&<p className="finance-result-note">Betriebliches Ergebnis noch nicht berechenbar – erforderliche Finanzdaten fehlen.</p>}
     <FinanceQuality status={sync?.status} syncError={sync?.error} summary={summary} source={source} periodSync={periodSync}
+      dataScope={dataScope} historicalTests={journal.data?.historicalTestCoverage as PortalRow|undefined}
       evidence={evidence} range={range} complete={complete} incomplete={incomplete} undated={journal.data?.undatedEvents} balanceReadAt={provider.data?.balanceReadAt}/>
   </div>;
 }
 
-function FinanceQuality({status,syncError,summary,source,periodSync,evidence,range,complete,incomplete,undated,balanceReadAt}:{
+function FinanceQuality({status,syncError,summary,source,periodSync,evidence,range,complete,incomplete,undated,balanceReadAt,dataScope,historicalTests}:{
   status?:PortalRow|null;syncError?:string;summary:PortalRow|null;source?:PortalRow;periodSync?:PortalRow;
   evidence?:Awaited<ReturnType<typeof readExpenseEvidence>>;range?:PortalRow;complete:boolean;incomplete:boolean;undated:unknown;balanceReadAt:unknown;
+  dataScope:FinanceDataScope;historicalTests?:PortalRow;
 }){
   const [detail,setDetail]=useState<PortalRow|null>(null);
   const [error,setError]=useState('');
@@ -178,13 +183,13 @@ function FinanceQuality({status,syncError,summary,source,periodSync,evidence,ran
     finally{setLoading(false);}
   }
   return <details className="finance-dashboard-section finance-dashboard-quality">
-    <summary><strong>Datenqualität und fehlende Nachweise</strong><span>{incomplete?'Finanzdaten oder Nachweise unvollständig':'Abgleichdetails und historische Hinweise'}</span></summary>
+    <summary><strong>Finanzprüfung</strong><span>{incomplete?'Finanzdaten oder Nachweise unvollständig':'Abgleichdetails und historische Hinweise'}</span></summary>
     <div className="finance-quality-grid">
       <section>
         <h4>Aktueller Stripe-Abgleich</h4>
         {allZero&&<p>Keine offenen aktuellen Abweichungen im gespeicherten Abgleich.</p>}
         {syncError&&<p role="alert">{syncError}</p>}
-        <Facts items={metrics.map(([name,key])=>[name,count(status?.[key])])}/>
+        {!allZero&&<Facts items={metrics.map(([name,key])=>[name,count(status?.[key])])}/>}
         <button type="button" disabled={loading} onClick={()=>void inspect()}>{loading?'Wird geladen …':'Offene Vorgänge prüfen'}</button>
         {error&&<p role="alert">{error}</p>}
         {detail&&<BusinessTable rows={unmatched} empty="Keine offenen Vorgänge gespeichert." columns={[
@@ -193,21 +198,28 @@ function FinanceQuality({status,syncError,summary,source,periodSync,evidence,ran
         ]}/>}
       </section>
       <section>
-        <h4>Historische Datenlücken</h4>
+        <h4>Historische Testdaten</h4>
         <Facts items={[
-          ['Fehlende oder abweichende Eingänge im Bericht',count(source?.status==='checked'?source.missingPayments:null)],
-          ['Fehlende Erstattungen zu lokalen Snapshots',count(source?.status==='checked'?source.missingRefunds:null)],
-          ['Fehlende oder abweichende Erstattungssnapshots',count(source?.status==='checked'?source.localDataWarnings:null)],
-          ['Historische Bestellungen ohne Erstattungshinweis',count(source?.historicalNoRefundIndication)],
+          ['Testbestellungen im Zeitraum',count(historicalTests?.shopOrders)],
+          ['Test-Jahrespläne im Zeitraum',count(historicalTests?.annualPlans)],
+          ['Fehlende oder abweichende Test-Eingänge',count(historicalTests?.missingPayments)],
+          ['Fehlende Erstattungen zu Test-Snapshots',count(historicalTests?.missingRefunds)],
+          ['Unvollständige oder abweichende Test-Erstattungssnapshots',count(historicalTests?.localDataWarnings)],
+          ['Widersprüche in Test-Buchungsbelegen',count(historicalTests?.conflicts)],
           ['Historische offene Jobs',count(status?.historical_retry_jobs)],
           ['Historische Wiederholungsversuche',count(status?.historical_retry_attempts)],
           ['Buchungen ohne Datum',count(undated)],
         ]}/>
-        <p>Lokale Lücken sind kein Nachweis einer aktuellen Stripe-Abweichung.</p>
+        <p>Tatsächliche LIVE-Bewegungen bleiben unter „Alle Daten“ und im aktuellen Stripe-Abgleich sichtbar.</p>
       </section>
       <section>
-        <h4>Kosten- und Steuernachweise</h4>
+        <h4>Tatsächlicher Handlungsbedarf</h4>
         <Facts items={[
+          ...(dataScope==='test'?[]:[
+            ['Fehlende oder abweichende Eingänge der Datenansicht',count(source?.status==='checked'?source.missingPayments:null)] as const,
+            ['Fehlende Erstattungen der Datenansicht',count(source?.status==='checked'?source.missingRefunds:null)] as const,
+            ['Erstattungssnapshots mit offenen Fragen',count(source?.status==='checked'?source.localDataWarnings:null)] as const,
+          ]),
           ['EUR-Belege ohne Netto',count(evidence?.receipts.missing[0])],
           ['EUR-Belege ohne Steuer',count(evidence?.receipts.missing[1])],
           ['Ausgaben ohne eindeutigen Zahlungsstatus',count(evidence?.unknownPayment)],
@@ -218,8 +230,9 @@ function FinanceQuality({status,syncError,summary,source,periodSync,evidence,ran
         ]}/>
         {!!blockers.length&&<ul>{blockers.map(reason=><li key={reason}>{reason}</li>)}</ul>}
       </section>
-      <section>
-        <h4>Abgleichabdeckung</h4>
+      <details>
+        <summary>Technische Abgleichdetails</summary>
+        {allZero&&<Facts items={metrics.map(([name,key])=>[name,count(status?.[key])])}/>}
         <Facts items={[
           ['Berichtszeitraum',range?date(range.from)+' bis vor '+date(range.to):'Unbekannt'],
           ['Geprüfter Stripe-Zeitraum',status?.verified_from&&status?.verified_to?berlinSyncTime(status.verified_from)+' bis '+berlinSyncTime(status.verified_to):'Unbekannt'],
@@ -244,7 +257,7 @@ function FinanceQuality({status,syncError,summary,source,periodSync,evidence,ran
           ['Stripe-Kontogebühren nach Originaldatum',money(periodSync?.cashUsageCents)],
           ['Genehmigte Periodenkorrekturen',count(periodSync?.approvedCorrections)],
         ]}/>
-      </section>
+      </details>
     </div>
   </details>;
 }

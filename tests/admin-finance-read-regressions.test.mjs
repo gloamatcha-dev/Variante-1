@@ -10,6 +10,30 @@ import { financeSyncCoverage } from '../lib/financeSyncMonitoring.ts';
 import { adminFinanceSyncStatus } from '../lib/adminFinanceSyncStatus.ts';
 import { globalFinanceSyncStatus } from '../lib/globalFinanceSync.ts';
 import { emptyDashboardQuery } from './helpers/dashboardFinanceRoutes.mjs';
+import { historicalShopTestLabel, matchesFinanceDataScope } from '../lib/historicalShopTests.ts';
+
+test('historical test scope excludes sales only, preserving actual fees, expenses and future payments', () => {
+  const payment={id:'c24cb5db-bd71-4521-9eef-54215dccdce5',order_id:'5f550a71-d10a-4ca9-a092-c16b9e59eb74',channel:'b2c',kind:'order_payment',direction:'inflow',gross_cents:2925};
+  const refund={...payment,id:'refund-fixture',kind:'refund',direction:'outflow'};
+  const fee={...payment,id:'fee-fixture',kind:'payment_fee',direction:'outflow',gross_cents:109};
+  const future={...payment,id:'future-event',order_id:'new-order',gross_cents:9520};
+  const unknown={...payment,id:'unattributed-refund',order_id:null,kind:'refund',direction:'outflow',gross_cents:null};
+  const expenses=[{category:'general',gross_cents:5073,vat_cents:null}];
+  const ledger=[payment,refund,fee,future,unknown];
+  const pick=scope=>ledger.filter(row=>matchesFinanceDataScope(row,scope));
+  assert.deepEqual(pick('business'),[fee,future,unknown]);
+  assert.deepEqual(pick('test'),[payment,refund,fee]);
+  assert.deepEqual(pick('all'),ledger);
+  assert.match(historicalShopTestLabel(payment),/LIVE-Geldbewegung/);
+  assert.match(historicalShopTestLabel(refund),/nicht verifiziert/);
+  assert.equal(historicalShopTestLabel(future),null);
+  const report=summarizeLedger(pick('business'),expenses);
+  assert.equal(report.incomeCents,9520);
+  assert.equal(report.refundCents,null);
+  assert.equal(report.providerFeeCents,109);
+  assert.equal(report.generalCostCents,5073);
+  assert.equal(report.storedInputTaxCents,null);
+});
 
 const basis = {
   subjects: [], coverage: [], months: [], generalCoverage: [], undatedEvents: 0, undatedFulfilments: 0,
