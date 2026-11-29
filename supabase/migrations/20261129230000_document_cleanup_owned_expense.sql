@@ -37,27 +37,26 @@ grant execute on function public.admin_assign_expense_receipt_v1(uuid,uuid,uuid,
 -- Keep the expense and its proof relationships frozen while Storage is handled.
 create function public.guard_owned_expense_cleanup_v1() returns trigger
 language plpgsql security definer set search_path='' as $$
-declare target uuid;
+declare old_target uuid; new_target uuid; target uuid;
 begin
   if tg_table_name='business_expenses' then
-    target:=old.id;
+    old_target:=old.id;
+    if tg_op='UPDATE' then new_target:=new.id; end if;
   elsif tg_table_name='document_links' then
-    if tg_op='DELETE' then
-      perform 1 from public.documents where id=old.document_id and cleanup_operation_id is not null for update;
-      if found or public.document_cleanup_retained_v1(old.document_id) then
-        raise exception 'document_cleanup_pending' using errcode='55000';
-      end if;
-      return old;
-    end if;
-    if new.subject_type='business_expense' then target:=new.subject_id; end if;
+    if tg_op<>'INSERT' and old.subject_type='business_expense' then old_target:=old.subject_id; end if;
+    if tg_op<>'DELETE' and new.subject_type='business_expense' then new_target:=new.subject_id; end if;
   elsif tg_table_name='direct_cost_coverage' then
-    target:=new.business_expense_id;
+    if tg_op<>'INSERT' then old_target:=old.business_expense_id; end if;
+    if tg_op<>'DELETE' then new_target:=new.business_expense_id; end if;
   elsif tg_table_name='finance_sync_sources' then
-    target:=new.expense_id;
+    if tg_op<>'INSERT' then old_target:=old.expense_id; end if;
+    if tg_op<>'DELETE' then new_target:=new.expense_id; end if;
   elsif tg_table_name='admin_activity_log' then
-    if new.action='manual_position_cancelled' and new.entity_type='business_expense' then target:=new.entity_id::uuid; end if;
+    if new.action='manual_position_cancelled' and new.entity_type='business_expense' then
+      new_target:=new.entity_id::uuid;
+    end if;
   end if;
-  if target is not null then
+  for target in select distinct id from unnest(array[old_target,new_target]) as refs(id) where id is not null order by id loop
     perform 1 from public.business_expenses where id=target for update;
     if exists(select 1 from public.document_owned_expenses o join public.documents d on d.id=o.document_id
       where o.expense_id=target and d.cleanup_operation_id is not null)
@@ -67,7 +66,7 @@ begin
           and a.metadata->>'retained_expense_id'=target::text) then
       raise exception 'document_cleanup_pending' using errcode='55000';
     end if;
-  end if;
+  end loop;
   if tg_op='DELETE' then return old; end if;
   return new;
 end;
@@ -77,16 +76,13 @@ create trigger owned_expense_pending before update or delete on public.business_
 for each row execute function public.guard_owned_expense_cleanup_v1();
 create trigger owned_expense_pending before insert or update or delete on public.document_links
 for each row execute function public.guard_owned_expense_cleanup_v1();
-create trigger owned_expense_pending before insert or update of business_expense_id on public.direct_cost_coverage
+create trigger owned_expense_pending before insert or update of business_expense_id or delete on public.direct_cost_coverage
 for each row execute function public.guard_owned_expense_cleanup_v1();
-create trigger owned_expense_pending before insert or update of expense_id on public.finance_sync_sources
+create trigger owned_expense_pending before insert or update of expense_id or delete on public.finance_sync_sources
 for each row execute function public.guard_owned_expense_cleanup_v1();
 create trigger owned_expense_pending before insert on public.admin_activity_log
 for each row when (new.action='manual_position_cancelled')
 execute function public.guard_owned_expense_cleanup_v1();
-create trigger delivery_proof_cleanup_guard before insert or update of proof_id on public.manual_b2b_deliveries
-for each row execute function public.guard_document_cleanup_reference('proof_id');
-
 create function public.guard_owned_expense_period_cleanup_v1() returns trigger
 language plpgsql security definer set search_path='' as $$
 declare period_month date;
@@ -120,6 +116,31 @@ language sql security definer set search_path='' as $$
       and a.metadata->>'operation'=d.cleanup_operation_id::text and a.metadata->>'retained_document_id'=target::text)
 $$;
 revoke all on function public.document_cleanup_retained_v1(uuid) from public,anon,authenticated,service_role;
+
+-- Existing invoice and payout guards share this function. Lock both ends of a
+-- move before checking the pending state, just as cleanup does for the originals.
+create or replace function public.guard_document_cleanup_reference() returns trigger
+language plpgsql security definer set search_path='' as $$
+declare old_doc uuid; new_doc uuid; target uuid; pending uuid;
+begin
+  if tg_op<>'INSERT' then old_doc:=(to_jsonb(old)->>tg_argv[0])::uuid; end if;
+  if tg_op<>'DELETE' then new_doc:=(to_jsonb(new)->>tg_argv[0])::uuid; end if;
+  for target in select distinct id from unnest(array[old_doc,new_doc]) as refs(id) where id is not null order by id loop
+    select d.cleanup_operation_id into pending from public.documents d where d.id=target for update;
+    if pending is not null or public.document_cleanup_retained_v1(target) then
+      raise exception 'document_cleanup_pending' using errcode='55000';
+    end if;
+  end loop;
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end;
+$$;
+revoke all on function public.guard_document_cleanup_reference() from public,anon,authenticated,service_role;
+drop trigger document_links_cleanup_guard on public.document_links;
+create trigger document_links_cleanup_guard before insert or update or delete on public.document_links
+for each row execute function public.guard_document_cleanup_reference('document_id');
+create trigger delivery_proof_cleanup_guard before insert or update of proof_id on public.manual_b2b_deliveries
+for each row execute function public.guard_document_cleanup_reference('proof_id');
 
 create function public.guard_retained_document_cleanup_v1() returns trigger
 language plpgsql security definer set search_path='' as $$
