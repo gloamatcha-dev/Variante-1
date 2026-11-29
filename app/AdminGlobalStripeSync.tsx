@@ -9,7 +9,7 @@ function berlinWindowLabel(start: unknown, hours: string) {
   : 'noch nicht bestätigt';
 }
 
-const SyncContext=createContext<{status:PortalRow|null;error:string;refresh:()=>Promise<void>;header:ReactNode}|null>(null);
+const SyncContext=createContext<{status:PortalRow|null;error:string;refresh:()=>Promise<void>;header:ReactNode;compactHeader:ReactNode}|null>(null);
 export const useGlobalStripeSync=()=>useContext(SyncContext);
 export function AdminGlobalStripeSync(){return useGlobalStripeSync()?.header??null;}
 async function request(action:'status'|'run') {
@@ -72,5 +72,11 @@ export function AdminStripeSyncProvider({children}:{children:ReactNode}) {
    {error&&<p role="alert">{error} Gespeicherte Zeitstempel bleiben der letzte bekannte Stand.</p>}
    {error&&<button type="button" className="portal-cta-secondary" onClick={()=>void refresh()}>Status erneut laden</button>}</div>
  </section>;
- return <SyncContext.Provider value={{status,error,refresh,header}}>{children}</SyncContext.Provider>;
+ const compactHeader=<div className="finance-sync-line" aria-label="Stripe-Abgleich">
+  <span role="status" className={!warning&&status?.verified===true?'finance-confirmed':undefined}>
+   Stripe · {error?'Status nicht bestätigt':labels[String(status?.state)]??'Status wird geladen'}</span>
+  {canSync&&<button type="button" disabled={busy||status?.state==='running'} onClick={()=>void run()}>{busy?'Abgleich läuft …':'Mit Stripe synchronisieren'}</button>}
+  {runMessage&&<span role="status">{runMessage}</span>}
+ </div>;
+ return <SyncContext.Provider value={{status,error,refresh,header,compactHeader}}>{children}</SyncContext.Provider>;
 }

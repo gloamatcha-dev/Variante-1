@@ -2,6 +2,7 @@
 import { useState, type ReactNode } from 'react';
 import { FINANCE_TABS, financeDateBasis, financeReference, financeDirection, financeAmount, csvCell, date, label, money, text, type PortalRow } from '../lib/adminPortalModel.ts';
 import { AdminStripeReference, type FinanceNavigate } from './AdminStripeReference';
+import { FinanceDashboard } from './FinanceDashboard';
 import { FinanceOverview } from './FinanceOverview';
 import { AdminCosts } from './AdminCosts';
 import { expenseNet } from '../lib/directCostCoverage.ts';
@@ -20,11 +21,11 @@ export function AdminPortalFinance({tab,onTab,onSessionLost,onCreator,navigate,i
     <div className="admin-data-card admin-finance-tabs"><Tabs items={FINANCE_TABS} value={tab} onChange={onTab}/></div>
     {tab==='AUSGABEN'?<AdminCosts onSessionLost={onSessionLost} expensesOnly initialFilter={initialFilter}/>
       :tab==='DOKUMENTE'?<AdminPortalDocuments/>:<>
-        <Period value={period} onChange={setPeriod} allowAll/>
+        {tab!==FINANCE_TABS[0]&&<Period value={period} onChange={setPeriod} allowAll/>}
         {book?<><details className="admin-data-card admin-finance-section"><summary>Datenqualität und fehlende Nachweise</summary>
           {syncDetails}</details><Ledger key={JSON.stringify(period)} period={period} navigate={navigate}/></>
         :tab==='AUSWERTUNGEN'?<FinanceReports period={period} onCreator={onCreator} navigate={navigate} syncDetails={syncDetails}/>
-        :<FinanceOverview period={period} navigate={navigate} syncDetails={syncDetails}/>}
+        :<FinanceDashboard period={period} setPeriod={setPeriod} navigate={navigate}/>}
       </>}
   </>;
 }

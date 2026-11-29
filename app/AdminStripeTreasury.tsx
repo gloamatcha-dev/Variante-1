@@ -13,7 +13,7 @@ const payoutStatus: Record<string, string> = {
   canceled: 'Storniert', failed: 'Fehlgeschlagen',
 };
 
-function amount({ amount, currency }: { amount: number; currency: string }) {
+export function amount({ amount, currency }: { amount: number; currency: string }) {
   const format = new Intl.NumberFormat('de-DE', { style: 'currency', currency });
   const digits = ['isk', 'ugx'].includes(currency) ? 2 : (format.resolvedOptions().maximumFractionDigits ?? 2);
   return format.format(amount / 10 ** digits);

@@ -153,3 +153,28 @@ test('negative Stripe readings retain their sign and a failed payout has no actu
   assert.match(html,/arrival&quot;:&quot;—&quot;/);
   assert.match(html,/<details><summary>Stripe-Auszahlungen/);
 });
+
+test('new finance dashboard retains journal amounts and zeros and keeps technical evidence separate',()=>{
+  const amount={count:24,grossCents:79056};
+  const {FinanceDashboard}=load('app/FinanceDashboard.tsx',{
+    '../lib/adminPortalModel.ts':model,'../lib/financeSummary':require('../lib/financeSummary.ts'),
+    '../lib/globalFinanceSync.ts':global,'./AdminStripeReference':{stripeLiveDashboardUrl:()=>null},
+    './AdminStripeTreasury':{amount:row=>model.money(row.amount),formatOutstandingStripeInvoices:()=> 'Unbekannt'},
+    './AdminGlobalStripeSync':{useGlobalStripeSync:()=>({status:{verified:false,historical_retry_jobs:3}})},
+    './AdminPortalShared':{Period:()=>null,BusinessTable:()=>null,usePortalRead:(_,q)=>({data:q.action==='summary'?{
+      summary:{incomeCents:84127,refundCents:84127,providerFeeCents:2794,resultComplete:true,resultCents:77777},
+      expenseEvidence:{expenses:amount,paid:amount,open:{count:0,grossCents:null},unknownPayment:0,
+        receipts:{missing:[0,8,0]}},
+    }:{treasury:{available:[{amount:-2824,currency:'eur'}]}}})},
+  });
+  const html=renderToStaticMarkup(React.createElement(FinanceDashboard,{period:{period:'all'},setPeriod(){}}));
+  assert.equal((html.match(/841,27/g)??[]).length,2);
+  assert.match(html,/790,56/);
+  assert.match(html,/Offene erfasste Ausgaben<\/dt><dd>0,00/);
+  assert.match(html,/Aktueller Stripe-Saldo<\/dt><dd class="finance-negative">-28,24/);
+  assert.match(html,/Historische offene Jobs<\/dt><dd>3/);
+  assert.doesNotMatch(html,/777,77/);
+  assert.equal((html.match(/<details/g)??[]).length,1);
+  assert.doesNotMatch(html,/<details[^>]+ open/);
+  assert.equal((html.match(/id="finance-detail-panel"/g)??[]).length,1);
+});
