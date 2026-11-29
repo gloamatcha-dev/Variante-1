@@ -33,10 +33,14 @@ function MetadataFields({row}:{row?:PortalRow}) {
 
 const documentKinds:Record<string,string>={
   expense_receipt:'Eingangsrechnung / Ausgabenbeleg',
-  gloa_invoice:'Ausgangsrechnung / Rechnungskorrektur',
+  gloa_invoice:'Rechnungsdokument',
   stripe_receipt:'Stripe-Zahlungsnachweis',
   b2b_document:'B2B-Dokument',
   other:'Sonstiges Dokument',
+};
+const documentLinkLabels:Record<string,string>={
+  business_expense:'Ausgabenbuchung',order:'Bestellung',financial_event:'Finanzbuchung',
+  annual_plan:'Jahresplan',subscription:'Abonnement',b2b_agreement:'B2B-Vertrag',b2b_delivery:'B2B-Lieferung',
 };
 
 export function AdminPortalDocuments(){
@@ -64,6 +68,7 @@ export function AdminPortalDocuments(){
   const [reviewedOriginalId,setReviewedOriginalId]=useState<string|null>(null);
   const docs=((data?.documents??[]) as PortalRow[]).filter(row=>!removedIds.includes(String(row.id)));
   const links=(data?.links??[]) as PortalRow[];
+  const invoiceTypes=(data?.invoiceTypes??{}) as PortalRow;
   const selected=docs.find(row=>row.id===selectedId)??null;
   const expenseDocumentIds=new Set(links.filter(link=>link.subject_type==='business_expense').map(link=>link.document_id));
   const selectedLinks=links.filter(row=>row.document_id===selectedId);
@@ -342,9 +347,11 @@ export function AdminPortalDocuments(){
       <div className="portal-controls finance-common-filters"><label>Dokumentart<select value={kindFilter} onChange={event=>setKindFilter(event.target.value)}>
         <option value="all">Alle Dokumente</option>
         {Object.entries(documentKinds).map(([value,title])=><option key={value} value={value}>{title}</option>)}
+        <option value="invoice">Ausgangsrechnungen aus dem Register</option>
+        <option value="correction">Rechnungskorrekturen aus dem Register</option>
       </select></label></div>
-      <BusinessTable key={kindFilter} rows={docs.filter(row=>kindFilter==='all'||row.kind===kindFilter)} onOpen={row=>{setMetadataError('');setSelectedId(String(row.id));}} rowActions={deleteButton} columns={[
-        {key:'title',title:'Dokument'},{key:'kind',title:'Dokumentart',render:r=>documentKinds[String(r.kind)]??label(r.kind)},
+      <BusinessTable key={kindFilter} rows={docs.filter(row=>kindFilter==='all'||row.kind===kindFilter||invoiceTypes[String(row.id)]===kindFilter)} onOpen={row=>{setMetadataError('');setSelectedId(String(row.id));}} rowActions={deleteButton} columns={[
+        {key:'title',title:'Dokument'},{key:'kind',title:'Dokumentart',render:r=>invoiceTypes[String(r.id)]==='invoice'?'Ausgangsrechnung':invoiceTypes[String(r.id)]==='correction'?'Rechnungskorrektur':documentKinds[String(r.kind)]??label(r.kind)},
         {key:'issued_on',title:'Datum',render:r=>date(r.issued_on)},{key:'issuer',title:'Aussteller'},
         {key:'invoice_number',title:'Belegnr.'},
         {key:'net_cents',title:'Netto',render:r=>documentAmount(r.net_cents,r.currency)},
@@ -423,7 +430,13 @@ export function AdminPortalDocuments(){
         <h3>Geschäftsbezüge</h3>
         {selectedLinks.some(link=>['financial_event','business_expense','order'].includes(String(link.subject_type)))&&
           <AdminDocumentAccountingContext key={selectedId} id={String(selectedId)}/>}
-        <BusinessTable rows={selectedLinks} columns={[{key:'subject_type',title:'Bereich',render:r=>label(r.subject_type)},{key:'subject_id',title:'Datensatz-ID'}]}/>
+        <ul>{selectedLinks.map((link,index)=><li key={index}>{documentLinkLabels[String(link.subject_type)]??'Weitere Geschäftsverknüpfung'}</li>)}</ul>
+        <details><summary>Technische Verknüpfungsdetails</summary>
+          <BusinessTable rows={selectedLinks} columns={[
+            {key:'subject_type',title:'Bereich',render:r=>documentLinkLabels[String(r.subject_type)]??'Weitere Geschäftsverknüpfung'},
+            {key:'subject_id',title:'Datensatz-ID'},
+          ]}/>
+        </details>
         <form className="portal-form" onSubmit={e=>void submit(e,'link_document')}><AdminPortalDocumentAssociation key={selectedId} busy={busy} reference={String(selected.external_reference??'')}/></form>
         {typeof selected.file_sha256==='string'&&selected.payment_status==='paid'&&
           (selected.kind==='gloa_invoice'||selected.kind==='other')&&!selected.external_reference&&<>

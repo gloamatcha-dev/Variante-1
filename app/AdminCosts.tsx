@@ -3,6 +3,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { AdminExpenseReceiptAssignment } from './AdminExpenseReceiptAssignment';
 import {ExpenseOrderSearch,MissingExpenseOrders} from "./AdminPortalExpenseOrder";
 import { formatCents } from "../lib/adminOrdersQuery";
+import { formatDocumentAmountInput, parseDocumentAmountInput } from "../lib/documentAmountInput";
 import {
   DIRECT_EXPENSE_CATEGORIES,
   EXPENSE_CATEGORIES,
@@ -266,7 +267,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
     setEditing(row);
     setFDate(row.occurredOn);
     setFCategory(row.category);
-    setFGross(String(row.grossCents));
+    setFGross(row.currency==='EUR'?formatDocumentAmountInput(row.grossCents):String(row.grossCents));
     setFVatKnown(row.vatCents !== null);
     setFVat(row.vatCents === null ? "" : String(row.vatCents));
     setFChannel(row.channel);
@@ -279,16 +280,11 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
     setFormOpen(false);
   };
 
+  const grossInEuro=!editing||editing.currency==='EUR';
   const submit = async () => {
-    /*
-      THE AMOUNT IS TYPED IN CENTS, deliberately. A euro field would mean
-      this component parsing a decimal and the server trusting the result;
-      cents go through untouched and the server refuses anything that is
-      not a positive integer.
-    */
-    const grossCents = Number(fGross);
-    if (!Number.isInteger(grossCents) || grossCents <= 0) {
-      setFormError("Bitte gib den Bruttobetrag in ganzen Cent an.");
+    const grossCents = grossInEuro?parseDocumentAmountInput(fGross):Number(fGross);
+    if (grossCents===null || !Number.isSafeInteger(grossCents) || grossCents <= 0) {
+      setFormError(grossInEuro?"Bitte gib einen positiven Eurobetrag mit bis zu zwei Nachkommastellen ein.":"Bitte gib den Bruttobetrag in ganzen Währungsuntereinheiten an.");
       return;
     }
     /*
@@ -299,7 +295,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
     let vatCents: number | null = null;
     if (fVatKnown) {
       const v = Number(fVat);
-      if (!Number.isInteger(v) || v < 0) {
+      if (!fVat.trim() || !Number.isInteger(v) || v < 0) {
         setFormError("Bitte gib die Vorsteuer in ganzen Cent an (0 ist erlaubt).");
         return;
       }
@@ -487,7 +483,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
                 ))}
               </select>
             </label>
-            <label>Bruttobetrag in Cent<input value={fGross} inputMode="numeric"
+            <label>{grossInEuro?'Bruttobetrag in Euro':'Bruttobetrag in Währungsuntereinheiten'}<input value={fGross} inputMode={grossInEuro?'decimal':'numeric'}
               onChange={e => setFGross(e.target.value)} /></label>
           </div>
           <div className="ops-filter-row">
@@ -775,7 +771,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
       {formOpen && expenseForm}
 
       {/* ── DAS KOSTENBUCH ── */}
-      <section className="ops-expense-list" aria-label="Ausgabenliste">
+      <section className="ops-expense-list" id="finance-expense-list" tabIndex={-1} aria-label="Ausgabenliste">
       <div className="ops-filter-row">
         <label>Rechnung, Beschreibung oder Lieferant suchen
           <input type="search" value={search} onChange={event=>{resetListControls();setSearch(event.target.value);}} disabled={saving}/>
@@ -909,7 +905,8 @@ function ExpenseCostOverview({rows,incomplete,category,onCategoryChange}:{
 }){
   const filtered=rows.filter(row=>!row.cancelled&&(category==='all'||row.category===category));
   const general=filtered.filter(row=>row.category==='general');
-  const direct=filtered.filter(row=>row.category!=='general');
+  const direct=filtered.filter(row=>row.category!=='general'&&row.category!=='payment_fee');
+  const paymentFees=filtered.filter(row=>row.category==='payment_fee');
   const knownVat=filtered.filter(row=>row.vatCents!==null);
   const paid=filtered.filter(row=>row.paymentStatus==='paid');
   const open=filtered.filter(row=>row.paymentStatus==='open');
@@ -935,6 +932,7 @@ function ExpenseCostOverview({rows,incomplete,category,onCategoryChange}:{
   return <section className="ops-expense-analysis" aria-label="Kostenübersicht">
     <div className="ops-filter-row">
       <h3>Kostenübersicht</h3>
+      <a href="#finance-expense-list">Zur Ausgabenliste</a>
       <label>Kategorie in der Kostenübersicht
         <select value={category} onChange={event=>onCategoryChange(event.target.value as ExpenseCategory|'all')}>
           <option value="all">Alle Kategorien</option>
@@ -949,6 +947,7 @@ function ExpenseCostOverview({rows,incomplete,category,onCategoryChange}:{
       <div><dt>Offene Ausgaben</dt><dd>{show(open)}</dd></div>
       <div><dt>Allgemeine Kosten</dt><dd>{show(general)}</dd></div>
       <div><dt>Direkte Kosten</dt><dd>{show(direct)}</dd></div>
+      {paymentFees.length>0&&<div><dt>Manuell erfasste Zahlungsgebühren</dt><dd>{show(paymentFees)}</dd></div>}
       <div><dt>Erfasste Steuerbeträge</dt><dd>{knownVat.length?formatCents(knownVat.reduce((sum,row)=>sum+(row.vatCents??0),0)):'Unbekannt'}</dd></div>
     </dl>
     {incomplete&&<p className="portal-note">Die Kostenerfassung für den Zeitraum ist unvollständig. Die Summen zeigen ausschließlich erfasste Positionen.</p>}

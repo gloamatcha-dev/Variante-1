@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode, type Ref } from 'react';
 import { date, money, type PortalRow } from '../lib/adminPortalModel.ts';
 import { EXPENSE_CATEGORY_LABEL, isExpenseCategory } from '../lib/financeSummary';
 import type { readExpenseEvidence } from '../lib/adminFinanceOverview.ts';
@@ -41,6 +41,22 @@ export function FinanceDashboard({period,setPeriod,navigate,dataScope='business'
   const open=evidence?.unknownPayment===0
     ? evidence.open.grossCents??(evidence.expenses.count>0&&evidence.open.count===0?0:null) : null;
   const [tab,setTab]=useState<(typeof tabs)[number]>(tabs[0]);
+  const qualityRef=useRef<HTMLDetailsElement>(null);
+  const paymentAlerts=[
+    ['missing_payments','Zahlung','Zahlungen'],
+    ['missing_refunds','Erstattung','Erstattungen'],
+  ].flatMap(([key,singular,plural])=>{
+    const value=sync?.error?null:sync?.status?.[key];
+    if(typeof value!=='number'||value<=0)return [];
+    return [value===1?`1 ${singular} fehlt oder weicht ab`:`${value} ${plural} fehlen oder weichen ab`];
+  });
+  const needsStripeReview=paymentAlerts.length>0||(!sync?.error&&Number(sync?.status?.unresolved)>0);
+  function openFinanceReview(){
+    if(!qualityRef.current)return;
+    qualityRef.current.open=true;
+    qualityRef.current.querySelector('summary')?.focus();
+    qualityRef.current.scrollIntoView({block:'start'});
+  }
   const stripe=treasury?.available;
   const source=summary?.sourceCoverage as PortalRow|undefined;
   const periodSync=summary?.stripeSync as PortalRow|undefined;
@@ -62,7 +78,7 @@ export function FinanceDashboard({period,setPeriod,navigate,dataScope='business'
   const selectedRange=end&&Number.isFinite(end.getTime())&&typeof range?.from==='string'
     ? date(range.from)+' – '+utcDate.format(end) : null;
   const values: [string,ReactNode,string?][]=[
-    [dataScope==='test'?'Erfasste Test-Zahlungseingänge':dataScope==='all'?'Erfasste Zahlungseingänge':'Erfasste Kundeneinnahmen',money(Object.hasOwn(summary??{},'recordedIncomeCents')?summary?.recordedIncomeCents:summary?.incomeCents),complete?undefined:'Nur erfasster Betrag'],
+    [dataScope==='test'?'Erfasste Test-Zahlungseingänge':'Erfasste Zahlungseingänge',money(Object.hasOwn(summary??{},'recordedIncomeCents')?summary?.recordedIncomeCents:summary?.incomeCents),complete?undefined:'Nur erfasster Betrag'],
     [dataScope==='test'?'Erfasste Test-Rückerstattungen':dataScope==='all'?'Erfasste Rückerstattungen':'Erfasste Kundenrückerstattungen',money(Object.hasOwn(summary??{},'recordedRefundCents')?summary?.recordedRefundCents:summary?.refundCents),complete?undefined:'Nur erfasster Betrag'],
     ['Betriebsausgaben brutto',money(evidence?.expenses.grossCents)],
     ['Transaktionsgebühren',money(summary?.providerFeeCents),(summary?.providerFeeCoverage as PortalRow|undefined)?.complete===true?undefined:'Abdeckung unvollständig'],
@@ -100,7 +116,10 @@ export function FinanceDashboard({period,setPeriod,navigate,dataScope='business'
 
     <section className="finance-dashboard-section" aria-label="Konkreter Handlungsbedarf">
       <h3>Konkreter Handlungsbedarf</h3>
-      {workItems.length?<ul className="finance-action-list">{workItems.map(item=><li key={item.text}>{item.text}
+      {workItems.length||needsStripeReview?<ul className="finance-action-list">
+      {needsStripeReview&&<li>{paymentAlerts.length?paymentAlerts.join(' · '):'Offene Abweichungen im aktuellen Stripe-Abgleich'}
+        <button type="button" onClick={openFinanceReview}>Zur Finanzprüfung</button></li>}
+      {workItems.map(item=><li key={item.text}>{item.text}
         {item.tab&&navigate&&<button type="button" onClick={()=>navigate('finance',item.tab)}>{item.tab==='DOKUMENTE'?'Dokumente öffnen':'Ausgaben öffnen'}</button>}
       </li>)}</ul>:<p>{journal.data&&evidence&&costGaps?'Für diese Prüfung sind keine Aufgaben ausgewiesen.':'Handlungsbedarf noch nicht vollständig prüfbar.'}</p>}
       {sync?.status?.verified_from&&sync.status.verified_to?<p className="portal-note">Geprüfter Stripe-Zeitraum: {berlinSyncTime(sync.status.verified_from)} bis {berlinSyncTime(sync.status.verified_to)}</p>:null}
@@ -173,13 +192,14 @@ export function FinanceDashboard({period,setPeriod,navigate,dataScope='business'
         ...(summary.contributionComplete===true?[['Deckungsbeitrag auf Bruttobasis',money(summary.contributionMarginCents)] as const]:[]),
       ]}/>
     </section>}
-    <FinanceQuality status={sync?.status} syncError={sync?.error} summary={summary} source={source} periodSync={periodSync}
+    <FinanceQuality detailsRef={qualityRef} status={sync?.status} syncError={sync?.error} summary={summary} source={source} periodSync={periodSync}
       dataScope={dataScope} historicalTests={journal.data?.historicalTestCoverage as PortalRow|undefined} historicTestCostGaps={costGaps?.historicalTests}
       evidence={evidence} range={range} complete={complete} incomplete={incomplete} undated={journal.data?.undatedEvents} balanceReadAt={provider.data?.balanceReadAt}/>
   </div>;
 }
 
-function FinanceQuality({status,syncError,summary,source,periodSync,evidence,range,complete,incomplete,undated,balanceReadAt,dataScope,historicalTests,historicTestCostGaps}:{
+function FinanceQuality({detailsRef,status,syncError,summary,source,periodSync,evidence,range,complete,incomplete,undated,balanceReadAt,dataScope,historicalTests,historicTestCostGaps}:{
+  detailsRef:Ref<HTMLDetailsElement>;
   status?:PortalRow|null;syncError?:string;summary:PortalRow|null;source?:PortalRow;periodSync?:PortalRow;
   evidence?:Awaited<ReturnType<typeof readExpenseEvidence>>;range?:PortalRow;complete:boolean;incomplete:boolean;undated:unknown;balanceReadAt:unknown;
   dataScope:FinanceDataScope;historicalTests?:PortalRow;historicTestCostGaps?:number;
@@ -199,7 +219,7 @@ function FinanceQuality({status,syncError,summary,source,periodSync,evidence,ran
     catch(failure){setError(failure instanceof Error?failure.message:'Offene Vorgänge unbekannt.');}
     finally{setLoading(false);}
   }
-  return <details className="finance-dashboard-section finance-dashboard-quality">
+  return <details ref={detailsRef} className="finance-dashboard-section finance-dashboard-quality">
     <summary><strong>Finanzprüfung</strong><span>{incomplete?'Finanzdaten oder Nachweise unvollständig':'Abgleichdetails und historische Hinweise'}</span></summary>
     <div className="finance-quality-grid">
       <section>

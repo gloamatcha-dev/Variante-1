@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import * as finance from '../lib/financeSummary.ts';
+import * as amounts from '../lib/documentAmountInput.ts';
 
 const require = createRequire(import.meta.url);
 const compiled = ts.transpileModule(readFileSync(new URL('../app/AdminCosts.tsx', import.meta.url), 'utf8'), {
@@ -16,6 +17,14 @@ function find(node, predicate) {
   if (!node || typeof node !== 'object') return;
   return predicate(node) ? node : find(node.props?.children, predicate);
 }
+
+test('Euro input preserves cents and rejects ambiguous or out-of-range amounts',()=>{
+  for(const [input,cents] of [['34,94',3494],['34.94',3494],['0,01',1],['2',200],['21474836,47',2147483647]]){
+    assert.equal(amounts.parseDocumentAmountInput(input),cents);
+    assert.equal(amounts.parseDocumentAmountInput(amounts.formatDocumentAmountInput(cents)),cents);
+  }
+  for(const input of ['', '1.234,56', '1,005', '-1', '21474836,48'])assert.equal(amounts.parseDocumentAmountInput(input),null);
+});
 
 test('inline editing follows the selected row, filters compose, paging shows ten, and bulk status refreshes confirmed rows',async()=>{
   const today=finance.berlinDateOf(new Date().toISOString());
@@ -42,13 +51,18 @@ test('inline editing follows the selected row, filters compose, paging shows ten
   };
   const exports={};
   const imports={react,'./AdminExpenseReceiptAssignment':{},'../lib/financeSummary':finance,
-    '../lib/adminOrdersQuery':{formatCents:String},'./AdminPortalExpenseOrder':{}};
-  vm.runInNewContext(compiled,{exports,require:id=>imports[id]??require(id),window:{confirm:()=>confirm},fetch:async(_,opts)=>{
+    '../lib/adminOrdersQuery':{formatCents:String},'../lib/documentAmountInput':amounts,'./AdminPortalExpenseOrder':{}};
+  vm.runInNewContext(compiled,{exports,require:id=>imports[id]??require(id),crypto:globalThis.crypto,window:{confirm:()=>confirm},fetch:async(_,opts)=>{
     const body=JSON.parse(opts.body);requests.push(body);
     if(body.action==='set_payment_status'){
       if(fail)return Response.json({error:'Protected expense'}, {status:409});
       for(const row of fixtures)if(body.expenseIds.includes(row.id))row.paymentStatus=body.paymentStatus;
       return Response.json({ok:true,expenseIds:body.expenseIds});
+    }
+    if(body.action==='update_expense'){
+      const edited=fixtures.find(row=>row.id===body.expenseId);
+      edited.grossCents=body.grossCents;
+      return Response.json({ok:true});
     }
     const period={from:body.from,to:body.to};
     const expenses=fixtures.filter(row=>row.occurredOn>=period.from&&row.occurredOn<=period.to);
@@ -72,7 +86,7 @@ test('inline editing follows the selected row, filters compose, paging shows ten
   render();await settle();
   assert.equal(rows(render()).length,10);
   const analysis=()=>find(render(),node=>node.type?.name==='ExpenseCostOverview');
-  const metrics=tree=>find(tree,node=>node.type==='dl').props.children.map(node=>node.props.children[1].props.children);
+  const metrics=tree=>find(tree,node=>node.type==='dl').props.children.filter(Boolean).map(node=>node.props.children[1].props.children);
   const overview=()=>analysis().type(analysis().props);
   assert.equal(analysis().props.rows.length,13);
   assert.deepEqual(Array.from(metrics(overview())),['1300','Keine Positionen','1300','1300','Keine Positionen','Unbekannt']);
@@ -99,6 +113,7 @@ test('inline editing follows the selected row, filters compose, paging shows ten
   assert.equal(row.type,'tr');
   assert.equal(editor.props.className,'ops-expense-edit-row');
   assert.match(find(editor,node=>node.type==='h4').props.children.join(''),/Expense 11/);
+  assert.equal(find(editor,node=>node.type==='input'&&node.props.inputMode==='decimal').props.value,'1,00');
   button(tree,'Zurück').props.onClick();
   assert.equal(rows(render()).length,10);
   search('x-781 example');
@@ -106,6 +121,10 @@ test('inline editing follows the selected row, filters compose, paging shows ten
   assert.equal(rows(tree).length,1);
   assert.equal(rows(tree)[0].props.children[1].props.className,'ops-expense-edit-row');
   button(tree,'Bearbeitung abbrechen').props.onClick();
+  edit(0).props.onClick();
+  find(render(),node=>node.type==='input'&&node.props.inputMode==='decimal').props.onChange({target:{value:'1,01'}});
+  await button(render(),'Änderung speichern').props.onClick();
+  assert.equal(requests.findLast(body=>body.action==='update_expense').grossCents,101);
   search('missing');
   assert.match(find(table(render()),node=>node.props.className==='ops-empty').props.children,/Keine Position/);
   search('');

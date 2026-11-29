@@ -55,15 +55,19 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
   const openExpenses = evidence && evidence.unknownPayment===0
     ? evidence.open.grossCents ?? (evidence.expenses.count>0&&evidence.open.count===0 ? 0 : null)
     : null;
-  const treasury=<AdminStripeTreasury key={JSON.stringify([period,treasuryRevision])} period={query} navigate={navigate} compact={!reports}/>;
+  const treasury=<AdminStripeTreasury key={JSON.stringify([period,treasuryRevision])} period={query} navigate={navigate} compact/>;
   const refundTaxKnown = typeof summary?.storedRefundTaxCents === 'number';
 
   return <>
     <div className="portal-section-head"><h2>{reports?'Auswertungen':'Finanzübersicht'}</h2><button type="button" onClick={()=>{refresh();if(!reports)setTreasuryRevision(value=>value+1);}}>Aktualisieren</button></div>
     <ReadState data={data} error={error} retry={refresh}>
       {range && <p className="portal-note">Zeitraum ab {date(range.from)} bis vor {date(range.to)}. Forderungen und Guthaben zeigen den aktuellen Stand.</p>}
-      {reports?<section className="admin-data-card admin-finance-section">
-        <h3>Einnahmen, Rückerstattungen und Gebühren</h3>
+      {reports&&<details className="admin-data-card admin-finance-section" onToggle={event=>setCompare(event.currentTarget.open)}>
+        <summary>Weiteren Zeitraum zum Vergleich anzeigen</summary>
+        {compare&&<FinancePeriodComparison scope={period.dataScope}/>}
+      </details>}
+      {reports?<details className="admin-data-card admin-finance-section">
+        <summary>Einnahmen, Rückerstattungen und Gebühren im Berichtszeitraum</summary>
         <Metrics items={[[ 'Erfasste Zahlungseingänge', summary?.recordedIncomeCents??summary?.incomeCents ], [ 'Erfasste Rückerstattungen', summary?.recordedRefundCents??summary?.refundCents ], [ 'Transaktionsgebühren', summary?.providerFeeCents ]]}/>
         <p className="portal-note">{source?.complete===true&&sync?.verified===true&&syncConfirmed
           ? 'Der Zahlungsabgleich ist für den gewählten Zeitraum bestätigt.'
@@ -72,7 +76,7 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
           <p>Journalbeträge einschließlich bestätigter B2B-Eingänge. Stripe-Auszahlungen sind Umbuchungen. {String(summary?.completeness ?? '')}</p>
           <Metrics items={[[ 'Einnahmen netto', summary?.storedIncomeNetCents ], [ 'Umsatzsteuer auf Einnahmen', summary?.storedIncomeTaxCents ], [ 'Erstattungen netto', summary?.storedRefundNetCents ], [ 'Umsatzsteuer auf Erstattungen', summary?.storedRefundTaxCents ]]}/>
         </details>
-      </section>:<>
+      </details>:<>
         <section className="admin-data-card admin-finance-section">
           <h3>Bewegungen im Zeitraum</h3>
           <Metrics items={[[ 'Zahlungseingänge brutto', summary?.incomeCents ], [ 'Rückerstattungen brutto', summary?.refundCents ],
@@ -134,10 +138,6 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
         {summary?.resultComplete===true?<Metrics items={[[ 'Betriebliches Ergebnis auf Bruttobasis', summary.resultCents ]]}/>
           :<p>{summary?.contributionComplete===true?'Betriebliches Ergebnis nicht berechenbar.':'Deckungsbeitrag und betriebliches Ergebnis nicht berechenbar.'} Die erforderlichen Nachweise sind unvollständig.</p>}
       </section>
-      {reports&&<details className="admin-data-card admin-finance-section" onToggle={event=>setCompare(event.currentTarget.open)}>
-        <summary>Weiteren Zeitraum zum Vergleich anzeigen</summary>
-        {compare&&<FinancePeriodComparison scope={period.dataScope}/>}
-      </details>}
       <details className="admin-data-card admin-finance-section">
         <summary>Finanzprüfung</summary>
         {source?.status==='checked'?<>
@@ -159,7 +159,7 @@ export function FinanceOverview({period,navigate,reports=false,syncDetails,foote
         {syncDetails}
       </details>
     </ReadState>
-    {(reports||!data||!!error)&&treasury}
+    {reports?<details className="admin-data-card admin-finance-section"><summary>Stripe-Auszahlungen und aktuelle Salden</summary>{treasury}</details>:(!data||!!error)&&treasury}
     {footer}
   </>;
 }

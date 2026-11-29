@@ -74,7 +74,18 @@ export async function POST(request:Request) {
   try{
     if(action==='list'&&!multipart){
       const [documents,links]=await Promise.all([readPortalPages(admin,'documents'),readPortalPages(admin,'document_links',q=>q,'document_id')]);
-      return json({ok:true,documents,links,canCleanup:gate.identity.role==='owner',canReadRegisteredInvoices:gate.identity.role==='owner'});
+      const registerIds=documents.filter(row=>row.kind==='gloa_invoice'&&typeof row.storage_path==='string'&&row.storage_path.startsWith('invoice-register/')).map(row=>row.id);
+      const invoiceTypes:Record<string,'invoice'|'correction'>={};
+      for(let offset=0;offset<registerIds.length;offset+=100){
+        const registered=await readPortalPages(admin,'gloa_invoice_register',
+          q=>q.in('document_id',registerIds.slice(offset,offset+100)),'document_id','document_id,original_id').catch(()=>[]);
+        for(const row of registered){
+          if(typeof row.document_id!=='string')continue;
+          if(row.original_id===null)invoiceTypes[row.document_id]='invoice';
+          else if(typeof row.original_id==='string')invoiceTypes[row.document_id]='correction';
+        }
+      }
+      return json({ok:true,documents,links,invoiceTypes,canCleanup:gate.identity.role==='owner',canReadRegisteredInvoices:gate.identity.role==='owner'});
     }
     if(action==='expense_receipt_targets'&&!multipart){
       if(!uuid(input.id))return json({error:'Bitte einen Beleg wählen.'},400);
