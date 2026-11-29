@@ -260,3 +260,8 @@
 .ops-expense-analysis-groups summary span { display: block; padding: 3px 0 0 16px; }
 .ops-expense-analysis-groups ul { margin: 8px 0; padding-left: 18px; }
 .ops-expense-analysis-groups li span:last-child { margin-left: 8px; font-variant-numeric: tabular-nums; }
+
+.portal .finance-metrics { grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); }
+.portal .finance-metrics dd { font-size: clamp(16px, 2vw, 24px); overflow-wrap: anywhere; }
+.admin-finance-section summary { cursor: pointer; }
+.admin-finance-section > details + details { margin-top: 10px; }

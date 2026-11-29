@@ -18,6 +18,18 @@ function amount({ amount, currency }: { amount: number; currency: string }) {
   return format.format(amount / 10 ** digits);
 }
 
+export function formatOutstandingStripeInvoices(invoices: Treasury['invoices'] | undefined) {
+  if(!invoices)return 'Unbekannt';
+  if(!invoices.length)return 'Keine offenen Stripe-Rechnungen';
+  const totals=new Map<string,number>();
+  for(const invoice of invoices) {
+    const total=(totals.get(invoice.currency)??0)+invoice.amount;
+    if(!Number.isSafeInteger(total))return 'Unbekannt';
+    totals.set(invoice.currency,total);
+  }
+  return [...totals].map(([currency,total])=>amount({amount:total,currency})).join(' · ');
+}
+
 export function AdminStripeTreasury({ period, navigate }: { period: PortalRow; navigate?: FinanceNavigate }) {
   const { data, error, refresh } = usePortalRead('/api/admin/finance', { ...period, action: 'stripe_treasury' });
   const treasury = data?.treasury as Treasury | undefined;
@@ -26,12 +38,14 @@ export function AdminStripeTreasury({ period, navigate }: { period: PortalRow; n
   const manual = data?.manualB2bReceivables as Awaited<ReturnType<typeof readManualB2bReceivables>> | undefined;
   return <section className="admin-data-card admin-finance-section" aria-label="Stripe-Guthaben, Auszahlungen und offene Forderungen">
     <ReadState data={data} error={error} retry={refresh}>
-      <h3>Guthaben</h3>
-      <dl className="portal-metrics">
+      <h3>Guthaben und offene Forderungen</h3>
+      <dl className="portal-metrics finance-metrics">
         <div><dt>Aktuell verfügbar bei Stripe</dt><dd>{treasury?.available?.map(amount).join(' · ') ?? 'Unbekannt'}</dd></div>
+        <div><dt>Offene Stripe-Rechnungen</dt><dd>{formatOutstandingStripeInvoices(invoices)}</dd></div>
+        <div><dt>Offene manuelle B2B-Aufträge</dt><dd>{manual?amount({amount:manual.remainingCents,currency:'eur'}):'Unbekannt'}</dd></div>
         <div><dt>Bankguthaben</dt><dd>Unbekannt · keine bestätigte Bankdatenquelle</dd></div>
       </dl>
-      <h3>Stripe-Auszahlungen im gewählten Zeitraum</h3>
+      <details><summary>Stripe-Auszahlungen im gewählten Zeitraum</summary>
       <p className="portal-note">Nach Erstellungsdatum gefiltert. Status und Ankunftsdatum stammen von Stripe. Die Bankgutschrift ist separat abzugleichen.</p>
       {payouts?.length ? <BusinessTable rows={payouts.map(row => ({
         id: row.id,
@@ -46,7 +60,8 @@ export function AdminStripeTreasury({ period, navigate }: { period: PortalRow; n
           return url ? <a href={url} target="_blank" rel="noopener noreferrer">{String(row.id)}</a> : String(row.id);
         } },
       ]}/> : <p>{payouts ? 'Keine Stripe-Auszahlungen im Zeitraum.' : 'Stripe-Auszahlungen unbekannt.'}</p>}
-      <h3>Offene Stripe-Rechnungen</h3>
+      </details>
+      <details><summary>Einzelne Stripe-Rechnungen und manuelle B2B-Forderungen</summary>
       <p className="portal-note">Aktuelle Restbeträge über alle Zeiträume. Forderungen außerhalb der offenen Stripe-Rechnungen sind hier nicht vollständig nachgewiesen.</p>
       {invoices?.length ? <BusinessTable rows={invoices.map(row => ({
         id: row.id, due: row.due ? utc.format(row.due * 1000) : 'Keine Fälligkeit angegeben', amount: amount(row),
@@ -61,6 +76,7 @@ export function AdminStripeTreasury({ period, navigate }: { period: PortalRow; n
         <div><dt>Offener Auftragsrest</dt><dd>{amount({ amount: manual.remainingCents, currency: 'eur' })}</dd></div>
       </dl> : <p>Offene manuelle B2B-Aufträge unbekannt.</p>}
       <p className="portal-note">B2B-Zahlungsvorgänge mit Handlungsbedarf im Zahlungsplan: {typeof data?.b2bPaymentIssues === 'number' ? data.b2bPaymentIssues : 'unbekannt'}. Diese Vorgänge können dieselben Rechnungen betreffen und werden beim Forderungsbetrag nicht erneut gezählt.</p>
+      </details>
     </ReadState>
   </section>;
 }

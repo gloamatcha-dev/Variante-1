@@ -1,5 +1,7 @@
 ﻿"use client";
 
+import type { ReactNode } from 'react';
+import { AdminStripePeriodEvidence } from './AdminFinanceSyncStatus';
 import { date, label, money, type PortalRow } from '../lib/adminPortalModel.ts';
 import type { readExpenseEvidence } from '../lib/adminFinanceOverview.ts';
 import { guardGlobalFinanceSummary } from '../lib/globalFinanceSync.ts';
@@ -9,49 +11,59 @@ import type { FinanceNavigate } from './AdminStripeReference';
 import { BusinessTable, ReadState, usePortalRead } from './AdminPortalShared';
 
 function Metrics({ items }: { items: [string, unknown][] }) {
-  return <dl className="portal-metrics">{items.map(([title, value]) =>
+  return <dl className="portal-metrics finance-metrics">{items.map(([title, value]) =>
     <div key={title}><dt>{title}</dt><dd>{money(value)}</dd></div>
   )}</dl>;
 }
 
-export function FinanceOverview({ period, navigate }: { period: PortalRow; navigate?: FinanceNavigate }) {
+export function FinanceOverview({period,navigate,reports=false,syncDetails,footer,onCreator}:{
+  period:PortalRow;navigate?:FinanceNavigate;reports?:boolean;syncDetails?:ReactNode;footer?:ReactNode;onCreator?:()=>void;
+}) {
   const query = { ...period, overview: true };
   const { data, error, refresh } = usePortalRead('/api/admin/finance', { ...query, action: 'summary' });
   const globalSync = useGlobalStripeSync();
-  const summary = guardGlobalFinanceSummary((data?.summary ?? null) as PortalRow | null,
-    !globalSync || (!globalSync.error && globalSync.status?.verified === true));
+  const syncConfirmed = !globalSync || (!globalSync.error && globalSync.status?.verified === true);
+  const summary = guardGlobalFinanceSummary((data?.summary ?? null) as PortalRow | null,syncConfirmed);
   const evidence = data?.expenseEvidence as Awaited<ReturnType<typeof readExpenseEvidence>> | null;
   const range = data?.period as PortalRow | undefined;
   const blockers = (summary?.costBlockers ?? []) as string[];
   const missingMonths = (summary?.openGeneralMonths ?? []) as string[];
+  const source = summary?.sourceCoverage as PortalRow | undefined;
+  const historicalSnapshots = Number(source?.historicalNoRefundIndication ?? 0);
+  const currentSnapshots = Number(source?.localDataWarnings ?? 0) - historicalSnapshots;
+  const sync = summary?.stripeSync as PortalRow | undefined;
+  const refundTaxKnown = typeof summary?.storedRefundTaxCents === 'number';
 
   return <>
-    <div className="portal-section-head"><h2>Finanzübersicht</h2><button type="button" onClick={refresh}>Aktualisieren</button></div>
+    <div className="portal-section-head"><h2>{reports?'Auswertungen':'Finanzübersicht'}</h2><button type="button" onClick={refresh}>Aktualisieren</button></div>
     <ReadState data={data} error={error} retry={refresh}>
       {range && <p className="portal-note">Zeitraum ab {date(range.from)} bis vor {date(range.to)}. Forderungen und Guthaben zeigen den aktuellen Stand.</p>}
       <section className="admin-data-card admin-finance-section">
         <h3>Zahlungseingänge und Erstattungen</h3>
         <Metrics items={[[ 'Zahlungseingänge brutto', summary?.incomeCents ], [ 'Erstattungen brutto', summary?.refundCents ], [ 'Erfasste Stripe-Gebühren', summary?.providerFeeCents ]]}/>
+        <p className="portal-note">{source?.complete===true&&sync?.verified===true&&syncConfirmed
+          ? 'Der Zahlungsabgleich ist für den gewählten Zeitraum bestätigt.'
+          : 'Erfasste Journalbeträge. Die Vollständigkeit für den gewählten Zeitraum ist nicht bestätigt.'}</p>
         <details><summary>Steuerwerte und Herkunft</summary>
           <p>Journalbeträge einschließlich bestätigter B2B-Eingänge. Stripe-Auszahlungen sind Umbuchungen. {String(summary?.completeness ?? '')}</p>
           <Metrics items={[[ 'Einnahmen netto', summary?.storedIncomeNetCents ], [ 'Umsatzsteuer auf Einnahmen', summary?.storedIncomeTaxCents ], [ 'Erstattungen netto', summary?.storedRefundNetCents ], [ 'Umsatzsteuer auf Erstattungen', summary?.storedRefundTaxCents ]]}/>
         </details>
       </section>
-      <section className="admin-data-card admin-finance-section">
-        <h3>Gespeicherte Ausgabenbelege</h3>
+      <details className="admin-data-card admin-finance-section"><summary>Gespeicherte Ausgabenbelege</summary>
         {evidence ? <>
           <p>{evidence.receipts.count} Belege, davon {evidence.receipts.linked} mit Verweis auf eine Ausgabenbuchung. Die Belegsumme wird dem Journal nicht hinzugerechnet.</p>
           <Metrics items={[[ 'Erfasstes Belegnetto', evidence.receipts.netCents ], [ 'Erfasste Belegsteuer', evidence.receipts.taxCents ], [ 'Erfasstes Belegbrutto', evidence.receipts.grossCents ]]}/>
-          {evidence.receipts.missing.some(count => count > 0) && <p>Fehlende Angaben in EUR-Belegen: Netto {evidence.receipts.missing[0]}, Steuer {evidence.receipts.missing[1]}, Brutto {evidence.receipts.missing[2]}. Die Betr?ge oben sind Teilsummen.</p>}
+          {evidence.receipts.missing.some(count => count > 0) && <p>Fehlende Angaben in EUR-Belegen: Netto {evidence.receipts.missing[0]}, Steuer {evidence.receipts.missing[1]}, Brutto {evidence.receipts.missing[2]}. Die Beträge oben sind Teilsummen.</p>}
           {evidence.undatedReceipts > 0 && <p>Belege ohne Datum: {evidence.undatedReceipts}.</p>}
           {evidence.receipts.excludedCurrency > 0 && <p>Belege außerhalb der EUR-Summe (Fremdwährung oder Währung unbekannt): {evidence.receipts.excludedCurrency}.</p>}
         </> : <p>Belegsumme und Verknüpfungen: Unbekannt.</p>}
-      </section>
+      </details>
       <section className="admin-data-card admin-finance-section">
         <h3>Erfasste Ausgaben</h3>
         <Metrics items={[[ 'Ausgaben brutto', evidence?.expenses.grossCents ], [ 'Als bezahlt erfasst', evidence?.paid.grossCents ], [ 'Als offen erfasst', evidence?.open.grossCents ]]}/>
         <p>Nach Datum der Ausgabenbuchung. Der erfasste Zahlungsstatus ist kein zusätzlicher Banknachweis.</p>
         {!!evidence?.unknownPayment && <p>Zahlungsstatus bei {evidence.unknownPayment} Ausgaben: Nicht bestätigt.</p>}
+        {reports&&<Metrics items={[[ 'Allgemeine Kosten', summary?.generalCostCents ], [ 'Direkte Kosten', summary?.directCostCents ]]}/>}
         <details><summary>Kostenkategorien und gespeicherte Steuerwerte</summary>
           <Metrics items={[[ 'Ausgaben netto', evidence?.expenses.netCents ], [ 'Steuer auf Ausgaben', evidence?.expenses.taxCents ]]}/>
           <p>Gespeicherte Steuerbeträge geben keinen Aufschluss über die Vorsteuerabzugsfähigkeit.</p>
@@ -63,17 +75,43 @@ export function FinanceOverview({ period, navigate }: { period: PortalRow; navig
           ]}/>
         </details>
       </section>
+      {reports&&<section className="admin-data-card admin-finance-section">
+        <h3>Nach Vertriebskanal</h3>
+        <BusinessTable rows={(summary?.channels??[]) as PortalRow[]} columns={[
+          {key:'channel',title:'Kanal',render:row=>label(row.channel)},
+          {key:'incomeCents',title:'Eingänge',render:row=>money(row.incomeCents)},
+          {key:'refundCents',title:'Erstattungen',render:row=>money(row.refundCents)},
+          {key:'knownCostCents',title:'Erfasste Kosten',render:row=>money(row.knownCostCents)},
+        ]}/>
+        <p>Offene Provisionsbuchungen, aktuell: {typeof data?.creatorObligations==='number'?data.creatorObligations:'Unbekannt'}.
+          {onCreator&&<button type="button" onClick={onCreator}>Provisionsstände prüfen</button>}</p>
+      </section>}
       <section className="admin-data-card admin-finance-section">
-        <h3>Gewinn oder Verlust</h3>
-        {summary?.resultComplete === true ? <Metrics items={[[ 'Betriebliches Ergebnis auf Bruttobasis', summary.resultCents ]]}/>
-          : <p>Nicht berechenbar. Die Zahlungs-, Gebühren- oder Kostengrundlage ist unvollständig.</p>}
-        {(blockers.length > 0 || missingMonths.length > 0) && <details><summary>Fehlende Grundlagen</summary>
-          <ul>{blockers.map(reason => <li key={reason}>{reason}</li>)}
-            {missingMonths.length > 0 && <li>Allgemeine Kosten unbestätigt für {missingMonths.map(month => date(month)).join(', ')}.</li>}
-          </ul>
-        </details>}
+        <h3>Deckungsbeitrag und Ergebnis</h3>
+        {summary?.contributionComplete===true&&<Metrics items={[[ 'Deckungsbeitrag auf Bruttobasis', summary.contributionMarginCents ]]}/>}
+        {summary?.resultComplete===true?<Metrics items={[[ 'Betriebliches Ergebnis auf Bruttobasis', summary.resultCents ]]}/>
+          :<p>{summary?.contributionComplete===true?'Betriebliches Ergebnis nicht berechenbar.':'Deckungsbeitrag und betriebliches Ergebnis nicht berechenbar.'} Die erforderlichen Nachweise sind unvollständig.</p>}
       </section>
+      <details className="admin-data-card admin-finance-section">
+        <summary>Datenqualität und fehlende Nachweise</summary>
+        {source?.status==='checked'?<>
+          <h3>Lokale Belege im Berichtszeitraum</h3>
+          <p>Fehlende oder summenabweichende Zahlungseingänge: {String(source.missingPayments)}. Fehlende Erstattungen zu gespeicherten Snapshots: {String(source.missingRefunds)}. Weitere Widersprüche: {String(source.conflicts)}.</p>
+          {!!currentSnapshots&&<p>{currentSnapshots} lokale Erstattungssnapshots fehlen oder weichen ab. Ohne Providerbeleg ist der Erstattungsbetrag nicht bestätigt.</p>}
+          {!!historicalSnapshots&&<p>{historicalSnapshots} historische Bestellungen vom {date(source.historicalSnapshotFrom)} bis {date(source.historicalSnapshotTo)} ohne lokalen Erstattungshinweis. Die Beträge bleiben unbekannt.</p>}
+        </>:<p>Lokaler Abgleich für den Zeitraum unbekannt.</p>}
+        <AdminStripePeriodEvidence status={sync}/>
+        {typeof summary?.providerFeeCoverageLabel==='string'&&<p>{summary.providerFeeCoverageLabel}</p>}
+        {!refundTaxKnown&&<p>Umsatzsteuer auf Erstattungen: unbekannt.</p>}
+        {data?.undatedEvents===null?<p>Buchungen ohne Datum konnten nicht geprüft werden.</p>
+          :Number(data?.undatedEvents)>0&&<p>{String(data?.undatedEvents)} Ereignisse sind unter Buchungen ohne bekanntes Datum einsehbar.</p>}
+        {(blockers.length>0||missingMonths.length>0)&&<ul>{blockers.map(reason=><li key={reason}>{reason}</li>)}
+          {missingMonths.length>0&&<li>Allgemeine Kosten unbestätigt für {missingMonths.map(month=>date(month)).join(', ')}.</li>}
+        </ul>}
+        {syncDetails}
+      </details>
     </ReadState>
     <AdminStripeTreasury period={query} navigate={navigate}/>
+    {footer}
   </>;
 }

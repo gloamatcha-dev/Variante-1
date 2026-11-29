@@ -1,27 +1,35 @@
 "use client";
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { FINANCE_TABS, financeDateBasis, financeReference, financeDirection, financeAmount, csvCell, date, label, money, text, type PortalRow } from '../lib/adminPortalModel.ts';
 import { AdminStripeReference, type FinanceNavigate } from './AdminStripeReference';
-import { AdminStripeTreasury } from './AdminStripeTreasury';
 import { FinanceOverview } from './FinanceOverview';
 import { AdminCosts } from './AdminCosts';
-import { AdminCostCoverage } from './AdminCostCoverage';
 import { expenseNet } from '../lib/directCostCoverage.ts';
 import { AdminPortalDocuments } from './AdminPortalDocuments';
 import {AdminFinanceSyncStatus} from './AdminFinanceSyncStatus';
 import {useGlobalStripeSync} from './AdminGlobalStripeSync';
-import { BusinessContext, BusinessTable, Chip, Info, MoneySummary, Period, ReadState, RecordDetails, Tabs, portalRequest, usePortalRead } from './AdminPortalShared';
+import { BusinessContext, BusinessTable, Chip, Period, ReadState, RecordDetails, Tabs, portalRequest, usePortalRead } from './AdminPortalShared';
 
 export function AdminPortalFinance({tab,onTab,onSessionLost,onCreator,navigate,initialFilter=""}:{tab:string;onTab:(tab:string)=>void;onSessionLost:()=>void;onCreator?:()=>void;navigate?:FinanceNavigate;initialFilter?:string}){
   const [period,setPeriod]=useState<PortalRow>({period:'month'});
-  const [overviewPeriod,setOverviewPeriod]=useState<PortalRow>({period:'month'});
   const sync=useGlobalStripeSync();
-  return <><section className="admin-data-card admin-finance-section" aria-label="Stripe-Abgleich"><AdminFinanceSyncStatus status={sync?.status??undefined} statusError={sync?.error} loadDetails={()=>portalRequest('/api/admin/finance',{action:'sync_details'})}/></section><div className="admin-data-card admin-finance-tabs"><Tabs items={FINANCE_TABS} value={tab} onChange={onTab}/></div>{tab==='AUSGABEN'?<AdminCosts onSessionLost={onSessionLost} expensesOnly initialFilter={initialFilter}/>:tab==='DOKUMENTE'?<AdminPortalDocuments/>:tab==='ÜBERSICHT'?<><Period value={overviewPeriod} onChange={setOverviewPeriod} allowAll/><FinanceOverview key={JSON.stringify(overviewPeriod)} period={overviewPeriod} navigate={navigate}/></>:<><Period value={period} onChange={setPeriod}/>{(tab==='BUCHUNGEN'||tab==='EINNAHMEN')?<Ledger key={JSON.stringify(period)} period={period} navigate={navigate}/>:<FinanceSummary period={period} reports={tab==='AUSWERTUNGEN'} onCreator={onCreator} navigate={navigate}/>}</>}</>;
+  const syncDetails=<AdminFinanceSyncStatus status={sync?.status??undefined} statusError={sync?.error}
+    loadDetails={()=>portalRequest('/api/admin/finance',{action:'sync_details'})}/>;
+  const book=tab==='BUCHUNGEN'||tab==='EINNAHMEN';
+  return <>
+    <div className="admin-data-card admin-finance-tabs"><Tabs items={FINANCE_TABS} value={tab} onChange={onTab}/></div>
+    {tab==='AUSGABEN'?<AdminCosts onSessionLost={onSessionLost} expensesOnly initialFilter={initialFilter}/>
+      :tab==='DOKUMENTE'?<AdminPortalDocuments/>:<>
+        <Period value={period} onChange={setPeriod} allowAll/>
+        {book?<><details className="admin-data-card admin-finance-section"><summary>Datenqualität und fehlende Nachweise</summary>
+          {syncDetails}</details><Ledger key={JSON.stringify(period)} period={period} navigate={navigate}/></>
+        :tab==='AUSWERTUNGEN'?<FinanceReports period={period} onCreator={onCreator} navigate={navigate} syncDetails={syncDetails}/>
+        :<FinanceOverview period={period} navigate={navigate} syncDetails={syncDetails}/>}
+      </>}
+  </>;
 }
-export function FinanceSummary({period,reports=false,onCreator,navigate}:{period:PortalRow;reports?:boolean;onCreator?:()=>void;navigate?:FinanceNavigate}){
-  const {data,error,refresh}=usePortalRead('/api/admin/finance',{action:'summary',...period});
+function FinanceReports({period,onCreator,navigate,syncDetails}:{period:PortalRow;onCreator?:()=>void;navigate?:FinanceNavigate;syncDetails:ReactNode}){
   const [exportError,setExportError]=useState('');const [exporting,setExporting]=useState(false);
-  const summary=data?.summary as PortalRow|null;
   async function exportLedger(){
     setExporting(true);setExportError('');
     try{
@@ -33,12 +41,12 @@ export function FinanceSummary({period,reports=false,onCreator,navigate}:{period
       const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='gloa-finanzereignisse.csv';a.click();URL.revokeObjectURL(url);
     }catch(error){setExportError(error instanceof Error?error.message:'Export fehlgeschlagen.');}finally{setExporting(false);}
   }
-  return <><div className="portal-section-head"><h2>{reports?'Auswertungen':'Finanzübersicht'}</h2><button type="button" onClick={refresh}>Aktualisieren</button></div><ReadState data={data} error={error} retry={refresh}>
-    <section className="admin-data-card admin-finance-section" aria-label="Kennzahlen im Zeitraum"><MoneySummary summary={summary}/></section>
-    <AdminStripeTreasury period={period} navigate={navigate}/>
-    <section className="admin-data-card admin-finance-section" aria-label="Kostenabdeckung"><AdminCostCoverage period={period} onChanged={refresh}/></section>{typeof summary?.providerFeeCoverageLabel==='string'&&<p className="portal-note">{summary.providerFeeCoverageLabel}</p>}{data?.undatedEvents===null?<p className="portal-warning">Ereignisse ohne Datum konnten nicht geprüft werden.</p>:Number(data?.undatedEvents)>0?<p className="portal-warning">{String(data?.undatedEvents)} Finanzereignisse ohne gesichertes Datum sind keinem Zeitraum zugeordnet. In Buchungen unter „Ohne bekanntes Datum“ prüfen.</p>:null}<p className="portal-notice">Aktuell offene Provisionsbuchungen: {typeof data?.creatorObligations==='number'?data.creatorObligations:'unbekannt'}. {onCreator&&<button type="button" onClick={onCreator}>Provisionsstände und Zusammensetzung prüfen</button>} Diese Verpflichtungen sind kein bereits gezahlter Aufwand im gewählten Zeitraum.</p><section className="admin-data-card admin-finance-section">
-    <h3>Einnahmen und Refunds nach Kanal</h3><BusinessTable rows={(summary?.channels??[]) as PortalRow[]} columns={[{key:'channel',title:'Kanal',render:r=>label(r.channel)},{key:'incomeCents',title:'Einnahmen',render:r=>money(r.incomeCents)},{key:'refundCents',title:'Refunds',render:r=>money(r.refundCents)},{key:'knownCostCents',title:'Erfasste Kosten',render:r=>money(r.knownCostCents)}]}/></section>
-    <section className="admin-data-card admin-finance-section"><h3>Gespeicherte Steuerwerte <Info>Dies ist keine Steuerberechnung und keine Steuererklärung. Fehlende gespeicherte Werte bleiben unbekannt.</Info></h3><dl className="portal-metrics"><div><dt>USt auf Einnahmen</dt><dd>{money(summary?.storedIncomeTaxCents)}</dd></div><div><dt>Refunds netto</dt><dd>{money(summary?.storedRefundNetCents)}</dd></div><div><dt>USt auf Refunds</dt><dd>{money(summary?.storedRefundTaxCents)}</dd></div><div><dt>Gespeicherte Steuerbeträge aus Ausgaben</dt><dd>{money(summary?.storedInputTaxCents)}</dd></div><div><dt>Erfasste offene Ausgaben im Zeitraum</dt><dd>{money(summary?.recordedOpenExpenseCents)}</dd></div></dl><p className="portal-note">Offene Ausgaben sind keine bestätigten Zahlungen. Eine vollständige Verbindlichkeitenliste setzt vollständige Belege voraus.</p>{Number(summary?.expensesWithUnknownTax)>0&&<p className="portal-note">Für {String(summary?.expensesWithUnknownTax)} erfasste Ausgaben fehlen Steuerangaben.</p>}</section>{reports&&<><button type="button" disabled={exporting} onClick={()=>void exportLedger()}>{exporting?'Export wird erstellt …':'CSV für Excel exportieren'}</button><p className="portal-note">Alle Ledger-Ereignisse und erfassten Ausgaben im gewählten Zeitraum. Leere Felder bedeuten nicht erfasst. Beträge werden unverändert in Cent exportiert.</p>{exportError&&<p role="alert" className="portal-error">{exportError}</p>}</>}</ReadState></>;
+  return <FinanceOverview period={period} reports onCreator={onCreator} navigate={navigate} syncDetails={syncDetails}
+    footer={<div className="admin-data-card admin-finance-section">
+      <button type="button" disabled={exporting} onClick={()=>void exportLedger()}>{exporting?'Export wird erstellt …':'CSV für Excel exportieren'}</button>
+      <p className="portal-note">Journal und erfasste Ausgaben im gewählten Zeitraum. Beträge in Cent. Leere Felder stehen für fehlende Angaben.</p>
+      {exportError&&<p role="alert" className="portal-error">{exportError}</p>}
+    </div>}/>;
 }
 function Ledger({period,navigate}:{period:PortalRow;navigate?:FinanceNavigate}){
   const [undated,setUndated]=useState(false);
