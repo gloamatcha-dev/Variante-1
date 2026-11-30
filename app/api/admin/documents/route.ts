@@ -34,6 +34,15 @@ function metadata(data:Record<string,unknown>) {
     gross_cents,net_cents,tax_cents,currency,payment_status,note:field('note',4000)};
 }
 
+function metadataError(error:unknown) {
+  const reason=error instanceof Error?error.message:'';
+  const message=reason==='amount_currency' ? 'Bitte eine Währung für den Betrag angeben.'
+    : reason==='amount_breakdown' ? 'Netto und Umsatzsteuer müssen zusammen den Bruttobetrag ergeben. Wenn die Aufteilung unbekannt ist, beide Felder leer lassen.'
+    : reason==='amount_format' ? 'Bitte einen gültigen Betrag mit höchstens zwei Nachkommastellen eingeben.'
+    : 'Bitte Titel, Rechnungsdatum und die übrigen Pflichtangaben prüfen.';
+  return json({error:message},400);
+}
+
 async function boundedBody(request:Request,maximum:number) {
   const reader=request.body?.getReader();
   if(!reader||Number(request.headers.get('content-length'))>maximum)throw Error('size');
@@ -331,15 +340,30 @@ export async function POST(request:Request) {
       return json({ok:true,state:matches.length>1?'ambiguous':match?'unique':'none',
         suggestion:matches.length===1&&match&&!('reserved' in match&&match.reserved)?{id:match.id,kind:match.kind}:null});
     }
+    if(action==='restore_document'&&!multipart){
+      if(write.identity.role!=='owner')return json({error:'Nur der Owner darf historische Belege wiederherstellen.'},403);
+      if(!uuid(input.id))return json({error:'Ungültiger Beleg.'},400);
+      const result=await admin.rpc('admin_restore_document_v1',{actor,target:input.id});
+      if(!result.error&&result.data===input.id)return json({ok:true,id:result.data});
+      if(result.error?.code==='42501')return json({error:'Nur der Owner darf historische Belege wiederherstellen.'},403);
+      if(result.error?.code==='P0002')return json({error:'Der Beleg wurde nicht gefunden. Bitte die Liste aktualisieren.'},404);
+      if(result.error?.message==='document_cleanup_pending')return json({error:'Für diesen Beleg läuft ein Löschvorgang.'},409);
+      if(result.error?.message==='document_restore_original_missing')return json({error:'Wiederherstellung nicht möglich. Das private Original fehlt.'},409);
+      return json({error:'Wiederherstellung konnte nicht bestätigt werden. Bitte aktualisieren.'},503);
+    }
     if(action==='create_document'||action==='confirm_document'){
       if(!kinds.includes(String(input.kind)))return json({error:'Ungültige Belegart.'},400);
-      const fields=metadata(input);
+      let fields:ReturnType<typeof metadata>;
+      try{fields=metadata(input);}catch(error){return metadataError(error);}
       if (action==='confirm_document') {
         if (input.confirmed!=='yes' || !['income','expense'].includes(String(input.direction))) {
           return json({error:'Belegdaten und Richtung ausdrücklich bestätigen.'},400);
         }
         const serviceDate=typeof input.serviceOn==='string'&&input.serviceOn?input.serviceOn:null;
-        if (serviceDate) metadata({title:'Leistung',issuedOn:serviceDate});
+        if(serviceDate){
+          try{metadata({title:'Leistung',issuedOn:serviceDate});}
+          catch{return json({error:'Bitte das Leistungsdatum prüfen.'},400);}
+        }
         const taxRate=typeof input.taxRate==='string'?input.taxRate.trim():'';
         if (taxRate&&!/^\d{1,2}(?:[.,]\d{1,2})?$/.test(taxRate)) return json({error:'Steuersatz prüfen.'},400);
         const context=typeof input.paymentHint==='string'?input.paymentHint.trim():'';
@@ -365,7 +389,7 @@ export async function POST(request:Request) {
         file_sha256=createHash('sha256').update(bytes).digest('hex');
         storage_path=id+'/original.'+type[1];
         const upload=await admin.storage.from(bucket).upload(storage_path,bytes,{contentType:mime_type,upsert:false});
-        if(upload.error)return json({error:'Datei konnte nicht gespeichert werden.'},503);
+        if(upload.error)return json({error:'Das Original konnte nicht gespeichert werden. Bitte erneut versuchen.'},503);
       }
       const external_reference=typeof input.externalReference==='string'?input.externalReference.trim():null;
       const saved=await admin.rpc('admin_accounting_document_v1',{p_actor:actor,p_action:'create',
@@ -373,8 +397,32 @@ export async function POST(request:Request) {
       if(saved.error){
         // Only remove a private upload on a definitive database rejection. A
         // lost response may conceal a committed record.
-        if(storage_path&&/^(22|23|42)/.test(saved.error.code??''))await admin.storage.from(bucket).remove([storage_path]).catch(()=>{});
-        return json({error:saved.error.code==='23505'?'Beleg bereits erfasst.':'Beleg konnte nicht gespeichert werden.'},saved.error.code==='23505'?409:400);
+        const code=saved.error.code;
+        if(storage_path&&/^(22|23|42|55|P0001|PGRST202)/.test(code??'')){
+          const removal=await admin.storage.from(bucket).remove([storage_path]).catch(()=>null);
+          if(!removal||removal.error)console.error('Document upload cleanup failed', {documentId:id});
+        }
+        if(code==='23505'){
+          const existing=await readPortalPages(admin,'documents',q=>q,'id','id,archived_at,cleanup_operation_id,file_sha256,issuer,invoice_number').catch(()=>[]);
+          const normalize=(value:unknown)=>typeof value==='string'?value.trim().toLowerCase():null;
+          const matches=existing.filter(row=>(file_sha256&&row.file_sha256===file_sha256)||
+            (fields.issuer&&fields.invoice_number&&normalize(row.issuer)===normalize(fields.issuer)&&
+              normalize(row.invoice_number)===normalize(fields.invoice_number)));
+          const previous=matches.length===1?matches[0]:null;
+          if(previous?.archived_at)return json({
+            error:'Diese Rechnung liegt bereits unter den historischen Dokumentnachweisen. Ein Owner kann das vorhandene Original wiederherstellen. Eine stornierte Ausgabe bleibt storniert.',
+            ...(write.identity.role==='owner'&&!previous.cleanup_operation_id?{archivedDocumentId:previous.id}:{}),
+          },409);
+          return json({error:matches.length>1
+            ?'Datei und Rechnungsdaten passen zu unterschiedlichen vorhandenen Belegen. Bitte prüfe die Dokumente.'
+            :'Dieser Beleg ist bereits erfasst. Bitte prüfe den vorhandenen Beleg.'},409);
+        }
+        if(code==='42501')return json({error:'Für das Speichern fehlt die Berechtigung.'},403);
+        if(code==='23514'&&saved.error.message.includes('admin_activity_log'))
+          return json({error:'Der Beleg wurde zurückgenommen, weil der Audit-Eintrag nicht gespeichert werden konnte.'},503);
+        if(code?.startsWith('22')||code?.startsWith('23'))
+          return json({error:'Die Datenbank hat die Belegdaten abgelehnt. Bitte Angaben prüfen.'},400);
+        return json({error:'Speicherung konnte nicht bestätigt werden. Bitte die Dokumentenliste aktualisieren und den Beleg prüfen.'},503);
       }
       return json({ok:true,documentId:saved.data});
     }
@@ -384,12 +432,7 @@ export async function POST(request:Request) {
       if(!uuid(input.id))return json({error:'Ungültiger Beleg.'},400);
       try {p={id:input.id,...metadata(input)};}
       catch(error){
-        const reason=error instanceof Error?error.message:'';
-        const message=reason==='amount_currency' ? 'Bitte eine Währung f?r den Betrag angeben.'
-          : reason==='amount_breakdown' ? 'Netto und Umsatzsteuer müssen zusammen den Bruttobetrag ergeben. Wenn die Aufteilung unbekannt ist, beide Felder leer lassen.'
-          : reason==='amount_format' ? 'Bitte einen gültigen Betrag mit höchstens zwei Nachkommastellen eingeben.'
-          : 'Bitte Titel, Rechnungsdatum und die übrigen Pflichtangaben prüfen.';
-        return json({error:message},400);
+        return metadataError(error);
       }
       operation='update';
     }

@@ -107,7 +107,7 @@ test('reviewed intake requires confirmation and never creates a financial event'
   const calls=[];
   const route=load('app/api/admin/documents/route.ts',{
     '../../../../lib/adminActionRoute.ts':{requireAdminIdentity:async()=>({ok:true,identity:{role:'admin'},session:{userId:'actor'}})},
-    '../../../../lib/adminPortalRead.ts':{},
+    '../../../../lib/adminPortalRead.ts':{readPortalPages:async()=>[]},
     '../../../../lib/supabaseAdmin':{getSupabaseAdmin:()=>({rpc:async(_,args)=>{
       calls.push(args);
       return calls.length===1?{data:'saved'}:{error:{code:'23505'}};

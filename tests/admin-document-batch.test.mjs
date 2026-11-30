@@ -43,7 +43,7 @@ async function exerciseCards(bytes, expected){
   let failure=null;
   const {POST}=load('app/api/admin/documents/route.ts',{
     '../../../../lib/adminActionRoute.ts':{requireAdminIdentity:async()=>({ok:true,identity:{role:'admin'},session:{userId:'actor'}})},
-    '../../../../lib/adminPortalRead.ts':{},
+    '../../../../lib/adminPortalRead.ts':{readPortalPages:async()=>[]},
     '../../../../lib/supabaseAdmin':{getSupabaseAdmin:()=>({
       storage:{from:()=>({
         async upload(path,bytes){uploads.set(path,Buffer.from(bytes));return{};},
@@ -177,7 +177,7 @@ async function exerciseCards(bytes, expected){
 
   controls.confirmed.checked=true;
   submit();
-  await until(()=>saved.length===1&&find(render(),node=>node.type==='p'&&node.props.children==='Gespeichert.'));
+  await until(()=>saved.length===1&&find(render(),node=>node.type==='p'&&node.props.children==='Dokument gespeichert. Es ist im aktiven Bestand verfügbar.'));
   assert.equal(http[1],200);
   assert.ok(progress(1));
   assert.ok(cardStatus('saved'));

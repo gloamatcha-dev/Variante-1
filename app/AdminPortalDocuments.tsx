@@ -48,6 +48,8 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
   const {data,error,refresh}=usePortalRead('/api/admin/documents',{action:'list'});
   const [selectedId,setSelectedId]=useState<string|null>(null),[form,setForm]=useState(false);
   const [notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+  const [restoreId,setRestoreId]=useState<string|null>(null);
+  const [confirmedSingle,setConfirmedSingle]=useState(false);
   const [filters,setFilters]=useState(defaultDocumentFilters);
   const [page,setPage]=useState(1);
   const [metadataError,setMetadataError]=useState('');
@@ -112,6 +114,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
   const pageMatches=(from:number)=>cards.find(card=>card.part.from===from)?.status;
   const savedCount=new Set(cards.flatMap(({status})=>'id' in status?[status.id]:[])).size;
   const endpoint='/api/admin/documents';
+  const requiresPart=ocrReview?.batch==='multiple'||(ocrReview?.batch==='unclear'&&!confirmedSingle);
 
   async function perform(action:()=>Promise<void>,reportError:(message:string)=>void=setNotice){
     setBusy(true);setNotice('');
@@ -126,8 +129,8 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
     if(submittingPart.current)return;
     if(selectedPart)submittingPart.current=true;
     try{await perform(async()=>{
-      if(action==='create_document' && ocrReview && ocrReview.batch!=='single') {
-        if(ocrReview.batch!=='multiple'||!selectedPart||pageMatches(selectedPart.from)?.state==='saved'||pageMatches(selectedPart.from)?.state==='existing') {
+      if(action==='create_document' && requiresPart) {
+        if(ocrReview?.batch!=='multiple'||!selectedPart||pageMatches(selectedPart.from)?.state==='saved'||pageMatches(selectedPart.from)?.state==='existing') {
           throw Error('Bitte zuerst einen eindeutig erkannten Einzelbeleg auswählen.');
         }
         values.set('file',selectedPart.file);
@@ -135,6 +138,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       if(action==='create_document'||action==='update_document') documentAmountsToCents(values);
       if(action==='create_document'){
         values.set('action','confirm_document');
+        setRestoreId(null);
         let failure:'error'|'check'='error';
         try{
           const response=await fetch(endpoint,{method:'POST',body:values});
@@ -144,6 +148,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
               failure='check';
               refresh();
             }
+            if(response.status===409&&typeof result.archivedDocumentId==='string')setRestoreId(result.archivedDocumentId);
             throw Error(result.error??'Speichern fehlgeschlagen.');
           }
           setSelectedId(result.documentId);
@@ -165,8 +170,20 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
         if(action==='update_document'&&(result.ok!==true||result.id!==selectedId))
           throw Error('Speicherung wurde nicht bestätigt.');
       }
-      setNotice('Gespeichert.');refresh();
+      setNotice(action==='create_document'?'Dokument gespeichert. Es ist im aktiven Bestand verfügbar.':'Gespeichert.');refresh();
     },action==='update_document'?setMetadataError:setNotice);}finally{submittingPart.current=false;}
+  }
+  async function restoreDocument(id:string){
+    if(!window.confirm('Vorhandenes Original in den aktiven Bestand zurückholen? Stornierte Ausgaben bleiben storniert.'))return;
+    await perform(async()=>{
+      const result=await portalRequest(endpoint,{action:'restore_document',id});
+      if(result.id!==id)throw Error('Die Wiederherstellung wurde nicht bestätigt.');
+      setRestoreId(null);
+      setForm(false);
+      setSelectedId(historical?null:id);
+      setNotice('Dokument wiederhergestellt. Es ist im aktiven Bestand verfügbar.');
+      refresh();
+    });
   }
   function resetPartForm(form:HTMLFormElement){
     form.reset();
@@ -206,6 +223,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       const {readDocumentInBrowser}=await import('../lib/documentOcr.browser');
       const review=await readDocumentInBrowser(file);
       setOcrReview(review);
+      setConfirmedSingle(false);
       if(review.batch!=='single') {
         setOcrContext('');
         if(review.batch==='multiple'){
@@ -253,12 +271,19 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
   return <>
     <div className="portal-section-head"><h2>{historical?'Historische Dokumentnachweise':'Geschäftsdokumente'}</h2><div className="finance-document-actions">
       <button type="button" onClick={refresh}>Aktualisieren</button>
-      {!historical&&<button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>}
+      {!historical&&<button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setConfirmedSingle(false);setRestoreId(null);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>}
     </div></div>
     {notice&&<p role="status">{notice}</p>}
+    {restoreId&&form&&data?.canCleanup===true&&<button type="button" disabled={busy} onClick={()=>void restoreDocument(restoreId)}>Vorhandenes Original wiederherstellen</button>}
     {form&&<form className="portal-form admin-data-card" aria-label="Rechnung oder Dokument hochladen" onInput={event=>{
       const confirmation=event.currentTarget.elements.namedItem('confirmed');
       if(confirmation instanceof HTMLInputElement&&event.target!==confirmation) confirmation.checked=false;
+      setRestoreId(null);
+    }} onInvalid={event=>{
+      const control=event.target;
+      if(control instanceof HTMLSelectElement&&control.name==='direction')setNotice('Bitte die Belegrichtung auswählen.');
+      else if(control instanceof HTMLInputElement&&control.name==='confirmed')setNotice('Bitte die Angaben am Original prüfen und bestätigen.');
+      else setNotice('Bitte die markierten Belegfelder prüfen.');
     }} onSubmit={e=>void submit(e,'create_document')}>
       <label>Originalbeleg (PDF, JPG oder PNG, bis 3 MB)<input name="file" type="file" accept="application/pdf,image/jpeg,image/png" disabled={busy} onChange={event=>{
         const file=event.currentTarget.files?.[0];
@@ -274,7 +299,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
           }
         }
         extractedFields.current={};
-        setOcrReview(null);setOcrContext('');
+        setOcrReview(null);setConfirmedSingle(false);setOcrContext('');
         setExtractionNotice('');
         const confirmed=fields?.namedItem('confirmed');
         if(confirmed instanceof HTMLInputElement)confirmed.checked=false;
@@ -298,11 +323,12 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
           <div className="portal-invoice-grid">{cards.map(({part,status})=>{
             const {fields}=part.review;
             const stored='id' in status;
+            const archived=stored&&allDocs.some(row=>row.id===status.id&&row.archived_at);
             const label={review:'Zur Prüfung',editing:'In Bearbeitung',saved:'Gespeichert',existing:'Bereits vorhanden',error:'Fehler',check:'Status prüfen'}[status.state];
             return <article key={part.from} className="portal-invoice-card" aria-label={'Rechnung '+(fields.invoiceNumber??'ohne Nummer')}>
               <h3>Rechnung {fields.invoiceNumber??'–'}</h3>
               <span className={'portal-invoice-status portal-invoice-status--'+status.state}>
-                {stored&&<span aria-hidden="true">✓ </span>}{label}
+                {stored&&<span aria-hidden="true">✓ </span>}{archived?'Historischer Nachweis':label}
               </span>
               <dl className="portal-facts">
                 <div><dt>PDF-Seiten</dt><dd>{part.from===part.to?part.from:part.from+'–'+part.to}</dd></div>
@@ -311,7 +337,8 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
                 <div><dt>Umsatzsteuer</dt><dd>{documentAmount(fields.taxCents,fields.currency)}</dd></div>
                 <div><dt>Brutto</dt><dd>{documentAmount(fields.grossCents,fields.currency)}</dd></div>
               </dl>
-              {stored?<><button type="button" onClick={()=>setSelectedId(status.id)}>Gespeicherten Beleg öffnen</button>
+              {archived?<p className="portal-note">Ein Owner kann das vorhandene Original unter Auswertungen → Historische Dokumentnachweise wiederherstellen.</p>
+                :stored?<><button type="button" onClick={()=>setSelectedId(status.id)}>Gespeicherten Beleg öffnen</button>
                 <p className="portal-note">Belegreferenz {status.id}</p></>
                 :selectedPdf&&fields.invoiceNumber&&<button type="button" disabled={busy||selectedPart?.from===part.from}
                   onClick={event=>{if(event.currentTarget.form)void selectPdfPart(event.currentTarget.form,selectedPdf,part);}}>Rechnung prüfen</button>}
@@ -340,7 +367,11 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
         </details>}
         {ocrReview.source&&!selectedPart&&<details><summary>Erkannten Belegtext prüfen</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{ocrReview.source}</pre></details>}
       </>}
-      <div className="portal-invoice-fields" hidden={Boolean(ocrReview&&ocrReview.batch!=='single'&&!selectedPart)}>
+      {ocrReview?.batch==='unclear'&&!confirmedSingle&&<button type="button" disabled={busy} onClick={()=>{
+        setConfirmedSingle(true);
+        setExtractionNotice('Bitte nur fortfahren, wenn die Datei genau einen Beleg enthält. Die Angaben aus dem Original manuell erfassen.');
+      }}>Als einzelnen Beleg manuell erfassen</button>}
+      <div className="portal-invoice-fields" hidden={requiresPart&&!selectedPart}>
       <MetadataFields/>
       <p>Leere Betragsfelder bedeuten unbekannt. 0,00 ist ein ausdrücklicher Nullbetrag. OCR-Vorschläge bleiben bis zur Admin-Bestätigung ungeprüft.</p>
       <label>Art<select name="kind">{['expense_receipt','gloa_invoice','stripe_receipt','b2b_document','other'].map(v=><option key={v} value={v}>{label(v)}</option>)}</select></label>
@@ -351,7 +382,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       <label><input type="checkbox" name="confirmed" value="yes" required/> Angaben am Original geprüft und bestätigt</label>
       <p>Speichern bestätigt nur die Belegdaten. Eine Zahlung, Buchung oder Vorsteuer wird dadurch nicht bestätigt.</p>
       <label>Externe Belegreferenz<input name="externalReference" maxLength={200}/></label>
-      <button disabled={busy||Boolean(ocrReview&&ocrReview.batch!=='single'&&(!selectedPart||['saved','existing'].includes(pageMatches(selectedPart.from)?.state??'')))}>Dokument speichern</button>
+      <button disabled={busy||Boolean(requiresPart&&(!selectedPart||['saved','existing'].includes(pageMatches(selectedPart.from)?.state??'')))}>Dokument speichern</button>
       </div>
     </form>}
     <ReadState data={data} error={error} retry={refresh}>
@@ -469,6 +500,8 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       {selected&&<>
         <AdminDocumentFacts row={selected}/>
         {cancelledDocumentIds.has(String(selected.id))&&<p>Ausgabe storniert</p>}
+        {historical&&selected.archived_at&&!cleanupPending&&typeof selected.file_sha256==='string'&&
+          <button type="button" disabled={busy} onClick={()=>void restoreDocument(String(selected.id))}>Vorhandenes Original wiederherstellen</button>}
         {Boolean(selected.archived_at)&&<p>Archiviert am {date(String(selected.archived_at).slice(0,10))}. Original und Verknüpfungen bleiben erhalten.</p>}
         {cleanupPending&&<p>Löschung offen. Zuordnung und Bearbeitung sind gesperrt.</p>}
         {deleteButton(selected)}
