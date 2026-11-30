@@ -22,7 +22,7 @@ export async function readFinanceHistoryRange(admin: SupabaseClient, current: Pe
   ];
   const dates = await Promise.all(sources.flatMap(([table, field]) => [true, false].map(async ascending => {
     const query = admin.from(table).select(field).not(field, 'is', null);
-    if (table === 'documents') query.eq('kind', 'expense_receipt');
+    if (table === 'documents') query.eq('kind', 'expense_receipt').is('archived_at', null);
     const { data, error } = await query.order(field, { ascending }).limit(1).maybeSingle();
     if (error) throw new Error('Finance history range unavailable');
     return (data as PortalRow | null)?.[field];
@@ -74,7 +74,7 @@ export function summarizeExpenseEvidence(receipts: PortalRow[], expenses: Portal
 
 export async function readExpenseEvidence(admin: SupabaseClient, period: Period, expenses: PortalRow[], all: boolean) {
   const receipts = await readPortalPages(admin, 'documents', query => {
-    const scoped = query.eq('kind', 'expense_receipt');
+    const scoped = query.eq('kind', 'expense_receipt').is('archived_at', null);
     return all ? scoped : scoped.gte('issued_on', period.from).lt('issued_on', period.to);
   }, 'id', 'id,issued_on,currency,net_cents,tax_cents,gross_cents');
   const linkedIds = new Set<unknown>();

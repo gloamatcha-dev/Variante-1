@@ -13,7 +13,7 @@ export function AdminExpenseReceiptAssignment({onAssigned}: {onAssigned: () => v
   const {data,error,refresh}=usePortalRead(endpoint,{action:'list'},{freshOnRefresh:true});
   const [id,setId]=useState('');
   const [notice,setNotice]=useState('');
-  const receipts=((data?.documents ?? []) as PortalRow[]).filter(row=>row.kind==='expense_receipt');
+  const receipts=((data?.documents ?? []) as PortalRow[]).filter(row=>row.kind==='expense_receipt'&&!row.archived_at&&!row.cleanup_operation_id);
   const selected=receipts.find(row=>row.id===id);
   const accountLinks=((data?.links ?? []) as PortalRow[])
     .filter(link=>link.subject_type==='business_expense'||link.subject_type==='financial_event');

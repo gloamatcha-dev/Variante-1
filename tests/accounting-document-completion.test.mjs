@@ -18,6 +18,7 @@ const cleanupMigration=load('../supabase/migrations/20261121230235_accounting_do
 const syntheticCleanupMigration=load('../supabase/migrations/20261126003453_synthetic_expense_receipt_cleanup.sql');
 const ownedCleanupMigration=load('../supabase/migrations/20261129230000_document_cleanup_owned_expense.sql');
 const confirmedCleanupMigration=load('../supabase/migrations/20261130000000_document_cleanup_confirmation.sql');
+const archiveMigration=load('../supabase/migrations/20261130010000_document_archive_and_correction.sql');
 const url='http://local.invalid/api/admin/documents';
 const actor='10000000-0000-4000-8000-000000000001';
 const expense='10000000-0000-4000-8000-000000000002';
@@ -37,7 +38,8 @@ test('private receipt to historical expenses and effective manual income with is
   const query=expression=>{
     const result=sql("select encode(convert_to(coalesce(("+expression+")::text,'null'),'UTF8'),'hex') as payload;");
     if(result.stderr.includes('ERROR'))return {error:{code:result.stderr.includes('duplicate key')?'23505':
-      result.stderr.includes('document_cleanup_forbidden')?'42501':'22023',message:result.stderr}};
+      result.stderr.includes('document_cleanup_forbidden')?'42501':'22023',
+      message:result.stderr.match(/document_cleanup_[a-z_]+/)?.[0]??result.stderr}};
     const hex=result.stdout.match(/payload = "([a-f0-9]+)"/)?.[1];
     assert.ok(hex,result.stdout);
     return {data:JSON.parse(Buffer.from(hex,'hex').toString('utf8')),error:null};
@@ -96,7 +98,7 @@ test('private receipt to historical expenses and effective manual income with is
     create table public.document_owned_expenses(document_id uuid references public.documents);
   `,ownedCleanupMigration.match(/create function public.document_cleanup_retained_v1\([\s\S]*?\n\$\$;/)[0],
   confirmedCleanupMigration.slice(confirmedCleanupMigration.indexOf('create function public.admin_document_cleanup_confirmed_v1'))
-    .replace(/commit;\s*$/,'')).stderr,/ERROR/);
+    .replace(/commit;\s*$/,''),archiveMigration).stderr,/ERROR/);
   assert.deepEqual(read("select to_jsonb(b) from storage.buckets b where id='gloa-finance-documents'").public,false);
   assert.equal(read("select to_jsonb(count(*)) from pg_policy where polname='gloa_finance_documents_server_only' and not polpermissive"),1);
 
@@ -133,6 +135,10 @@ test('private receipt to historical expenses and effective manual income with is
         if(args.step==='finish'&&finishFailure)return {error:{code:'08000'}};
         const values=[args.actor,args.target,args.step,args.operation,args.verified_sha256].map(v=>v==null?'null':literal(v));
         return query(`select public.admin_document_cleanup_confirmed_v1(${values.join(',')})`);
+      }
+      if(name==='admin_archive_document_v1'){
+        const values=[args.actor,args.target,args.verified_sha256].map(v=>v==null?'null':literal(v));
+        return query(`select public.admin_archive_document_v1(${values.join(',')})`);
       }
       assert.equal(name,'admin_accounting_document_v1');
       return query(`select to_jsonb(public.admin_accounting_document_v1(${literal(args.p_actor)}::uuid,
@@ -229,19 +235,17 @@ test('private receipt to historical expenses and effective manual income with is
   const invoiced=await createTestDocument(' invoice evidence',{kind:'expense_receipt',currency:'EUR'});
   const payout=await createTestDocument(' payout evidence',{kind:'expense_receipt',currency:'EUR'});
   sql(`insert into gloa_invoice_register values('${invoiced}'); insert into creator_payout_events values('${payout}');`);
-  assert.equal((await post({...cleanup(id),originalReviewed:false})).status,409);
-  assert.equal((await post({...cleanup(id),disposition:'draft'})).status,409);
   const linked=await createTestDocument(' linked');
   assert.equal((await post({...link,documentId:linked,entityId:expense})).status,200);
   role='viewer';assert.equal((await post(cleanup(id))).status,403);role='owner';
   assert.equal(query(`select public.admin_document_cleanup_v1('${missing}','${id}','start','not authorized to remove',null)`).error.code,'42501');
   assert.equal((await post({...cleanup(id),confirmed:false})).status,400);
   assert.equal((await post(cleanup('not-a-document-id'))).status,400);
-  assert.equal((await post({...cleanup(id),disposition:null})).status,409);
-  assert.equal((await post({...cleanup(id),resume:true})).status,409);
-  assert.equal((await post(cleanup(id,''))).status,409);
   assert.ok(storage.has(id+'/original.pdf'));
-  for(const protectedId of [linked,documentId,incomeId,invoiced,payout])assert.equal((await post(cleanup(protectedId))).status,409);
+  for(const protectedId of [linked,documentId,incomeId,invoiced,payout]){
+    assert.equal((await (await post(cleanup(protectedId))).json()).archived,true);
+    assert.ok(storage.has(protectedId+'/original.pdf'));
+  }
   const storedHash=read(`select to_jsonb(file_sha256) from documents where id='${id}'`);
   assert.equal(query(`select public.admin_document_cleanup_v1('${actor}','${id}','start','synthetic-original:${storedHash} | Synthetic PDF without retention obligation',null)`).error,null);
   beforeRemove=async()=>{

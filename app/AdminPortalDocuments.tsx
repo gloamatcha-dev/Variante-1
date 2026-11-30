@@ -66,8 +66,10 @@ export function AdminPortalDocuments(){
   const [cleanupId,setCleanupId]=useState<string|null>(null);
   const [cleanupError,setCleanupError]=useState('');
   const [removedIds,setRemovedIds]=useState<string[]>([]);
+  const [showArchive,setShowArchive]=useState(false);
   const deleting=useRef(false);
-  const docs=((data?.documents??[]) as PortalRow[]).filter(row=>!removedIds.includes(String(row.id)));
+  const allDocs=(data?.documents??[]) as PortalRow[];
+  const docs=allDocs.filter(row=>showArchive?Boolean(row.archived_at):!row.archived_at&&!removedIds.includes(String(row.id)));
   const links=(data?.links??[]) as PortalRow[];
   const invoiceTypes=(data?.invoiceTypes??{}) as PortalRow;
   const selected=docs.find(row=>row.id===selectedId)??null;
@@ -90,12 +92,12 @@ export function AdminPortalDocuments(){
   const registeredInvoice=typeof selected?.storage_path==='string'&&selected.storage_path.startsWith('invoice-register/');
   const cleanupPending=Boolean(selected?.cleanup_operation_id);
   const cleanupDocument=docs.find(row=>row.id===cleanupId);
-  const deleteButton=(row:PortalRow)=>data?.canCleanup===true&&
+  const deleteButton=(row:PortalRow)=>data?.canCleanup===true&&!row.archived_at&&
     <button type="button" disabled={busy} onClick={()=>{setCleanupError('');setCleanupId(String(row.id));}}>
       <span aria-hidden="true">🗑︎</span> Löschen
     </button>;
   const cards=(ocrReview?.documents??[]).map(part=>({part,status:documentCardStatus(
-    part.review.fields,partDigests[part.from],Array.isArray(data?.documents)&&!error?docs:null,
+    part.review.fields,partDigests[part.from],Array.isArray(data?.documents)&&!error?allDocs:null,
     savedParts[part.from],partFailures[part.from],selectedPart?.from===part.from,
   )}));
   const pageMatches=(from:number)=>cards.find(card=>card.part.from===from)?.status;
@@ -240,8 +242,11 @@ export function AdminPortalDocuments(){
   }
   return <>
     <div className="portal-section-head"><h2>Geschäftsdokumente</h2><div className="finance-document-actions">
+      <label>Bestand<select value={showArchive?'archive':'active'} onChange={event=>{
+        setShowArchive(event.target.value==='archive');setPage(1);setSelectedId(null);setForm(false);setNotice('');
+      }}><option value="active">Aktive Dokumente</option><option value="archive">Archiv</option></select></label>
       <button type="button" onClick={refresh}>Aktualisieren</button>
-      <button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>
+      {!showArchive&&<button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>}
     </div></div>
     {notice&&<p role="status">{notice}</p>}
     {form&&<form className="portal-form admin-data-card" aria-label="Rechnung oder Dokument hochladen" onInput={event=>{
@@ -412,8 +417,8 @@ export function AdminPortalDocuments(){
     {cleanupDocument&&data?.canCleanup===true&&<dialog className="portal-document-delete-dialog" ref={dialog=>{if(dialog&&!dialog.open)dialog.showModal();}}
       aria-labelledby="document-cleanup-title" aria-describedby="document-cleanup-description"
       onCancel={event=>{event.preventDefault();event.stopPropagation();if(!deleting.current)setCleanupId(null);}}>
-      <h2 id="document-cleanup-title">Dokument endgültig löschen?</h2>
-      <p id="document-cleanup-description">Möchtest du dieses Dokument endgültig löschen? Die ausschließlich daraus entstandenen fehlerhaften Ausgabenbuchungen und Verknüpfungen werden ebenfalls entfernt. Diese Aktion kann nicht rückgängig gemacht werden.</p>
+      <h2 id="document-cleanup-title">Dokument entfernen?</h2>
+      <p id="document-cleanup-description">Löschbare Dokumente werden endgültig gelöscht. Geschützte Belege bleiben mit ihren Verknüpfungen im Archiv. Nachweislich doppelte Ausgaben werden korrigiert. Tatsächliche Zahlungen und eigenständige Ausgaben bleiben erhalten.</p>
       {cleanupError&&<p role="alert">{cleanupError}</p>}
       <form onSubmit={async event=>{
         event.preventDefault();
@@ -425,7 +430,9 @@ export function AdminPortalDocuments(){
           if(result?.ok!==true)throw Error('Löschung konnte nicht bestätigt werden.');
           setRemovedIds(ids=>[...ids,id]);
           setSelectedId(current=>current===id?null:current);
-          setCleanupId(null);setNotice(result.expenseRemoved===true?'Datei, Beleg und daraus erzeugte Ausgabenbuchung wurden gelöscht.':'Dokument wurde gelöscht.');
+          setCleanupId(null);setNotice(result.archived===true
+            ? result.expenseCancelled===true?'Dokument archiviert und doppelte Ausgabe storniert.':'Dokument archiviert. Bestehende Buchungen und Zahlungen bleiben erhalten.'
+            : result.expenseRemoved===true?'Datei, Beleg und daraus erzeugte Ausgabenbuchung wurden gelöscht.':'Dokument wurde gelöscht.');
           refresh();
         }catch(error){
           setCleanupError(error instanceof Error?error.message:'Löschung konnte nicht bestätigt werden.');
@@ -434,27 +441,30 @@ export function AdminPortalDocuments(){
       }}>
         <div className="portal-document-delete-actions">
           <button type="button" autoFocus disabled={busy} onClick={()=>setCleanupId(null)}>Abbrechen</button>
-          <button type="submit" disabled={busy}>Endgültig löschen</button>
+          <button type="submit" disabled={busy}>Entfernen</button>
         </div>
       </form>
     </dialog>}
     <RecordDetails row={selected} title={text(selected?.title)} onClose={()=>setSelectedId(null)}>
       {selected&&<>
         <AdminDocumentFacts row={selected}/>
+        {Boolean(selected.archived_at)&&<p>Archiviert am {date(String(selected.archived_at).slice(0,10))}. Original und Verknüpfungen bleiben erhalten.</p>}
         {cleanupPending&&<p>Löschung offen. Zuordnung und Bearbeitung sind gesperrt.</p>}
         {deleteButton(selected)}
         {!cleanupPending&&<>
         {registeredInvoice&&data?.canReadRegisteredInvoices!==true ? <p>Dieses Original ist nur für Owner abrufbar.</p> : typeof selected.file_sha256==='string'
           ? <button type="button" disabled={busy} onClick={()=>void download()}>Originalbeleg herunterladen</button>
-          : <p>Referenzbeleg ohne gespeicherte Originaldatei.</p>}
-        <details><summary>Belegdaten korrigieren</summary>
+          : selected.archived_at&&selected.storage_path
+            ? <p>Original geschützt gespeichert. Für den Download fehlt eine verifizierte Prüfsumme.</p>
+            : <p>Referenzbeleg ohne gespeicherte Originaldatei.</p>}
+        {!selected.archived_at&&<details><summary>Belegdaten korrigieren</summary>
           <form className="portal-form" key={JSON.stringify(selected)} onSubmit={e=>void submit(e,'update_document')}>
             <MetadataFields row={selected}/>
             {expenseDocumentIds.has(selected.id)&&<p>Dieser Beleg ist mit einer Ausgabe verknüpft. Wenn du Datum, Währung oder Beträge korrigierst, prüfe die Ausgabenbuchung separat. Hier werden nur die Belegdaten gespeichert.</p>}
             {metadataError&&<p role="alert">{metadataError}</p>}
             <button disabled={busy}>Metadaten speichern</button>
           </form>
-        </details>
+        </details>}
         <h3>Geschäftsbezüge</h3>
         {selectedLinks.some(link=>['financial_event','business_expense','order'].includes(String(link.subject_type)))&&
           <AdminDocumentAccountingContext key={selectedId} id={String(selectedId)}/>}
@@ -465,8 +475,8 @@ export function AdminPortalDocuments(){
             {key:'subject_id',title:'Datensatz-ID'},
           ]}/>
         </details>
-        <form className="portal-form" onSubmit={e=>void submit(e,'link_document')}><AdminPortalDocumentAssociation key={selectedId} busy={busy} reference={String(selected.external_reference??'')}/></form>
-        {typeof selected.file_sha256==='string'&&selected.payment_status==='paid'&&
+        {!selected.archived_at&&<form className="portal-form" onSubmit={e=>void submit(e,'link_document')}><AdminPortalDocumentAssociation key={selectedId} busy={busy} reference={String(selected.external_reference??'')}/></form>}
+        {!selected.archived_at&&typeof selected.file_sha256==='string'&&selected.payment_status==='paid'&&
           (selected.kind==='gloa_invoice'||selected.kind==='other')&&!selected.external_reference&&<>
           <details><summary>Manuelle Einnahme außerhalb Stripe</summary>
             <form className="portal-form" key={String(selected.id)} onSubmit={e=>void submit(e,'income')}>

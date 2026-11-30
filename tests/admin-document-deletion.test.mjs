@@ -59,7 +59,7 @@ test('cancel keeps the document; confirm removes it from stale list and closes i
   open(app);
   deleteAction(app).props.onClick();
   const dialog=()=>find(app.render(),byType('dialog'));
-  assert.equal(find(dialog(),byType('h2')).props.children,'Dokument endgültig löschen?');
+  assert.equal(find(dialog(),byType('h2')).props.children,'Dokument entfernen?');
   find(dialog(),node=>node.props?.children==='Abbrechen').props.onClick();
   assert.equal(dialog(),undefined);
   assert.equal(app.requests.length,0);
@@ -97,6 +97,6 @@ test('an expense receipt shows exactly two buttons and no fields',()=>{
   assert.equal(dialog.props.className,'portal-document-delete-dialog');
   assert.equal(find(dialog,node=>['input','select','textarea','a'].includes(node.type)),undefined);
   const actions=find(dialog,node=>node.props?.className==='portal-document-delete-actions');
-  assert.equal(JSON.stringify(actions.props.children.map(button=>button.props.children)),JSON.stringify(['Abbrechen','Endgültig löschen']));
+  assert.equal(JSON.stringify(actions.props.children.map(button=>button.props.children)),JSON.stringify(['Abbrechen','Entfernen']));
   assert.equal(find(dialog,node=>node.props?.type==='submit').props.disabled,false);
 });

@@ -118,7 +118,7 @@ export async function POST(request:Request) {
     if(action==='expense_receipt_targets'&&!multipart){
       if(!uuid(input.id))return json({error:'Bitte einen Beleg wählen.'},400);
       const receipt=await admin.from('documents').select('gross_cents,currency')
-        .eq('id',input.id).eq('kind','expense_receipt').is('cleanup_operation_id',null).maybeSingle();
+          .eq('id',input.id).eq('kind','expense_receipt').is('cleanup_operation_id',null).is('archived_at',null).maybeSingle();
       if(receipt.error)return json({error:'Beleg konnte nicht gelesen werden.'},503);
       if(receipt.data?.currency!=='EUR'||!(receipt.data.gross_cents>0))return json({ok:true,expenses:[]});
       const expenses=await readPortalPages(admin,'business_expenses',query=>query
@@ -204,12 +204,22 @@ export async function POST(request:Request) {
         actor,target:input.id,step,operation,verified_sha256:verifiedHash,
       });
       const pending=()=>json({error:'Löschung nicht bestätigt. Bitte denselben Beleg erneut auswählen und die Löschung fortsetzen.'},503);
+      const archive=async()=>{
+        const result=await admin.rpc('admin_archive_document_v1',{actor,target:input.id,verified_sha256:verifiedHash});
+        if(result.error?.code==='42501')return json({error:'Nur der Owner darf Dokumente archivieren.'},403);
+        if(result.error?.message==='document_cleanup_pending')
+          return json({error:'Für diesen Beleg oder seine Dublette läuft bereits eine Löschung.'},409);
+        if(result.error||result.data?.archived!==true)
+          return json({error:'Die Archivierung konnte nicht bestätigt werden.'},503);
+        return json({ok:true,archived:true,expenseCancelled:result.data.expense_cancelled===true});
+      };
       try{
-        const current=await admin.from('documents').select('id,kind,file_sha256,storage_path,mime_type,byte_size,cleanup_operation_id')
+        const current=await admin.from('documents').select('id,kind,file_sha256,storage_path,mime_type,byte_size,cleanup_operation_id,archived_at')
           .eq('id',input.id).maybeSingle();
         if(current.error)return pending();
         if(!current.data)return json({error:'Das Dokument wurde nicht gefunden.'},404);
         const row=current.data;
+        if(row.archived_at)return await archive();
         if(!row.cleanup_operation_id&&row.file_sha256===null&&['other','expense_receipt'].includes(row.kind)&&
           row.storage_path===`${row.id}/original.pdf`&&row.mime_type==='application/pdf'&&
           Number.isInteger(row.byte_size)&&row.byte_size>0&&row.byte_size<=fileLimit){
@@ -228,9 +238,7 @@ export async function POST(request:Request) {
             const copy=canonical.data;
             if(copy&&uuid(copy.id)&&copy.id!==row.id&&copy.kind===row.kind&&copy.storage_path===`${copy.id}/original.pdf`&&
               await hashPrivatePdf(copy.storage_path)===digest)verifiedHash=digest;
-          }catch{
-            return json({error:'Die Dateiintegrität der Dublette oder des aufzubewahrenden Originals konnte nicht bestätigt werden.'},409);
-          }
+          }catch{verifiedHash=null;}
         }
         const started=await cleanup('start');
         if(started.error){
@@ -249,6 +257,9 @@ export async function POST(request:Request) {
             document_cleanup_retained_original:'Der Beleg ist das aufzubewahrende Original eines offenen Löschvorgangs.',
             document_cleanup_payment_review_required:'Für diese Erfassung ist eine Zahlung angegeben. Ob sie ohne Verlust eines Zahlungsnachweises gelöscht werden darf, ist nicht nachgewiesen.',
           };
+          if(!row.cleanup_operation_id&&['55000','22023'].includes(started.error.code)&&
+             Object.hasOwn(reasons,started.error.message)&&started.error.message!=='document_cleanup_retained_original')
+            return await archive();
           if(['55000','22023','P0002'].includes(started.error.code))
             return json({error:reasons[started.error.message]??'Dokument ist nicht zur Löschung freigegeben.'},409);
           return pending();
@@ -371,6 +382,7 @@ export async function POST(request:Request) {
         if(message.includes('accounting_invoice_identity_already_booked'))
           return json({error:'Aussteller und Rechnungsnummer einer bereits verbuchten Einnahme sind geschützt.'},409);
         if(message.includes('document_cleanup_pending'))return json({error:'Der Beleg wird gerade zur Löschung bearbeitet.'},409);
+        if(message.includes('document_archived_read_only'))return json({error:'Archivierte Belege sind schreibgeschützt.'},409);
         if(code==='42501')return json({error:'Für diese Belegänderung fehlt die Berechtigung.'},403);
         if(code==='P0002')return json({error:'Der Beleg wurde nicht gefunden. Bitte die Dokumentenliste aktualisieren.'},404);
         if(code==='23514'&&message.includes('admin_activity_log'))

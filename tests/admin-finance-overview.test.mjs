@@ -15,6 +15,7 @@ test('Berlin month and year boundaries and all-history date range retain older a
     { id: 'sept', issued_on: '2024-09-07', currency: 'eur', net_cents: 4263, tax_cents: 810, gross_cents: 5073 },
     { id: 'unknown', issued_on: null, currency: 'EUR', net_cents: null, tax_cents: null, gross_cents: null },
     { id: 'usd', issued_on: '2024-09-08', currency: 'USD', net_cents: 300, tax_cents: 100, gross_cents: 400 },
+    { id: 'archive', issued_on: '2024-09-08', currency: 'EUR', gross_cents: 999, archived_at: '2026-11-30T00:00:00Z' },
   ].map(receipt => ({ ...receipt, kind: 'expense_receipt' }));
   const expenses = [
     { gross_cents: 5073, vat_cents: 810, payment_status: 'open', category: 'shipping' },
@@ -31,6 +32,7 @@ test('Berlin month and year boundaries and all-history date range retain older a
         select() { return this; },
         order() { return this; },
         eq(key, value) { rows = rows.filter(row => row[key] === value); return this; },
+        is(key, value) { rows = rows.filter(row => (row[key]??null) === value); return this; },
         in(key, values) { rows = rows.filter(row => values.includes(row[key])); return this; },
         gte(key, value) { rows = rows.filter(row => row[key] >= value); return this; },
         lt(key, value) { rows = rows.filter(row => row[key] < value); return this; },
