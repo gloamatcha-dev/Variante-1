@@ -95,7 +95,8 @@ test('private receipt to historical expenses and effective manual income with is
     create table public.manual_b2b_deliveries(proof_id uuid references public.documents);
     create table public.document_owned_expenses(document_id uuid references public.documents);
   `,ownedCleanupMigration.match(/create function public.document_cleanup_retained_v1\([\s\S]*?\n\$\$;/)[0],
-  confirmedCleanupMigration).stderr,/ERROR/);
+  confirmedCleanupMigration.slice(confirmedCleanupMigration.indexOf('create function public.admin_document_cleanup_confirmed_v1'))
+    .replace(/commit;\s*$/,'')).stderr,/ERROR/);
   assert.deepEqual(read("select to_jsonb(b) from storage.buckets b where id='gloa-finance-documents'").public,false);
   assert.equal(read("select to_jsonb(count(*)) from pg_policy where polname='gloa_finance_documents_server_only' and not polpermissive"),1);
 
@@ -130,7 +131,7 @@ test('private receipt to historical expenses and effective manual income with is
     async rpc(name,args){
       if(name==='admin_document_cleanup_confirmed_v1'){
         if(args.step==='finish'&&finishFailure)return {error:{code:'08000'}};
-        const values=[args.actor,args.target,args.step,args.operation].map(v=>v==null?'null':literal(v));
+        const values=[args.actor,args.target,args.step,args.operation,args.verified_sha256].map(v=>v==null?'null':literal(v));
         return query(`select public.admin_document_cleanup_confirmed_v1(${values.join(',')})`);
       }
       assert.equal(name,'admin_accounting_document_v1');
@@ -259,8 +260,8 @@ test('private receipt to historical expenses and effective manual income with is
   finishFailure=false;
   const resumes=await Promise.all([post({...cleanup(id,''),resume:true}),post({...cleanup(id,''),resume:true})]);
   assert.equal(resumes.filter(result=>result.status===200).length,1);
-  assert.ok(resumes.every(result=>[200,409,503].includes(result.status)));
-  assert.equal((await post({...cleanup(id),resume:true})).status,409);
+  assert.ok(resumes.every(result=>[200,404,409,503].includes(result.status)));
+  assert.equal((await post(cleanup(id))).status,404);
   assert.ok(!storage.has(id+'/original.pdf'));
   assert.equal(read(`select to_jsonb(d) from documents d where id='${id}'`),null);
   assert.equal(read("select to_jsonb(count(*)) from admin_activity_log where action='document_cleanup_completed'"),1);

@@ -5,6 +5,11 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { uuid } from '../lib/adminPortalModel.ts';
 import { summarizeExpenseEvidence } from '../lib/adminFinanceOverview.ts';
 import { buildFinanceSummary } from '../lib/financeSummary.ts';
 import { portalPeriod, summarizeLedger } from '../lib/adminPortalFinance.ts';
@@ -280,6 +285,89 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     assert.equal(exec(`select count(*) from storage.objects where name='${objectPath(october)}'`),'1');
     assert.equal(exec("select sum(gross_cents) from business_expenses"),'17888');
     assert.equal(exec("select count(*) from admin_activity_log where action='document_cleanup_completed'"),'5');
+
+    // Legacy storage rows may lack a recorded checksum. Keep the checksummed
+    // copy and use the real route to compare both files before authorizing.
+    const files=new Map();
+    const fixtureId=n=>'00000000-0000-4000-8000-0000000000'+n;
+    const quote=value=>value==null?'null':"'"+String(value).replaceAll("'","''")+"'";
+    const createPdfPair=(kind,legacy,original,gross=null)=>{
+      const bytes=Buffer.from('%PDF-1.4\n1 0 obj\n<</Type /Catalog>>\nendobj\n% '+legacy+'\n%%EOF\n');
+      const hash=createHash('sha256').update(bytes).digest('hex');
+      for(const [id,checksum] of [[legacy,null],[original,hash]]){
+        files.set(objectPath(id),bytes);
+        exec(`insert into documents(id,kind,title,storage_path,file_sha256,mime_type,byte_size,issued_on,currency,gross_cents,issuer,invoice_number)
+          values ('${id}','${kind}','PDF fixture','${objectPath(id)}',${quote(checksum)},'application/pdf',${bytes.length},
+            ${gross===null?'null':"'2026-10-04'"},${gross===null?'null':"'EUR'"},${quote(gross)},
+            ${gross!==null&&checksum?"'Fixture supplier'":'null'},${gross!==null&&checksum?quote(original):'null'});
+          insert into storage.objects values ('gloa-finance-documents','${objectPath(id)}');`);
+      }
+      return bytes;
+    };
+    const documentCopy=fixtureId(40),documentOriginal=fixtureId(41),expenseCopy=fixtureId(42),expenseOriginal=fixtureId(43);
+    const identical=createPdfPair('other',documentCopy,documentOriginal);
+    createPdfPair('expense_receipt',expenseCopy,expenseOriginal,2400);
+    const expenseCopyId=exec(expenseFrom(expenseCopy,2400,null,'2026-10-04'));
+    const retainedExpenseId=exec(expenseFrom(expenseOriginal,2400,null,'2026-10-04'));
+    exec('create unique index test_document_checksum on documents(file_sha256) where id::text like \'%00000000004_%\'');
+    const api={
+      from:()=>({select:()=>({eq:(column,value)=>({maybeSingle:async()=>{
+        assert.ok(['id','file_sha256'].includes(column));
+        const row=exec(`select to_jsonb(d) from documents d where ${column}=${quote(value)}`);
+        return {data:row?JSON.parse(row):null,error:null};
+      }})})}),
+      storage:{from:()=>({
+        download:async name=>({data:files.has(name)?new Blob([files.get(name)]):null,error:null}),
+        remove:async names=>{for(const name of names){files.delete(name);exec(`delete from storage.objects where name=${quote(name)}`);}return {error:null};},
+      })},
+      rpc:async(name,args)=>{
+        assert.equal(name,'admin_document_cleanup_confirmed_v1');
+        const result=query(`select public.admin_document_cleanup_confirmed_v1(${[args.actor,args.target,args.step,args.operation,args.verified_sha256].map(quote).join(',')})`);
+        if(result.status!==0)return {error:{code:'55000',message:result.stderr.match(/document_cleanup_[a-z_]+/)?.[0]}};
+        return {data:JSON.parse(result.stdout.trim()),error:null};
+      },
+    };
+    const source=readFileSync(new URL('../app/api/admin/documents/route.ts',import.meta.url),'utf8');
+    const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
+    const exports={};
+    const require=createRequire(import.meta.url);
+    vm.runInNewContext(code,{exports,Response,Buffer,Error,URL,require(name){
+      if(name.includes('adminActionRoute'))return {requireAdminIdentity:async()=>({ok:true,identity:{role:'owner'},session:{userId:actor}})};
+      if(name.includes('supabaseAdmin'))return {getSupabaseAdmin:()=>api};
+      if(name.includes('adminPortalModel'))return {uuid};
+      if(name.includes('adminPortalRead'))return {};
+      return require(name);
+    }});
+    const remove=id=>exports.POST(new Request('http://local.invalid/api/admin/documents',{method:'POST',
+      headers:{'content-type':'application/json',origin:'http://local.invalid'},
+      body:JSON.stringify({action:'cleanup_document',id,confirmed:true})}));
+    files.set(objectPath(documentOriginal),Buffer.from(identical).fill(120,12,13));
+    assert.equal((await remove(documentCopy)).status,409);
+    assert.ok(files.has(objectPath(documentCopy)));
+    files.set(objectPath(documentOriginal),identical);
+    assert.equal((await remove(documentOriginal)).status,409);
+    assert.deepEqual(await (await remove(documentCopy)).json(),{ok:true,expenseRemoved:false});
+    assert.equal(files.has(objectPath(documentCopy)),false);
+    assert.equal(exec(`select count(*) from documents where id='${documentCopy}'`),'0');
+    assert.ok(files.has(objectPath(documentOriginal)));
+    exec(`update business_expenses set payment_status='paid' where id='${expenseCopyId}'`);
+    assert.equal((await remove(expenseCopy)).status,409);
+    assert.ok(files.has(objectPath(expenseCopy)));
+    exec(`update business_expenses set payment_status='open' where id='${expenseCopyId}'`);
+    const expenseHash=createHash('sha256').update(files.get(objectPath(expenseCopy))).digest('hex');
+    assert.match(query(`begin;
+      select public.record_admin_activity('${actor}','finance','expense_payment_status_changed',
+        'business_expense','${expenseCopyId}','fixture',gen_random_uuid(),'{"before":"paid","after":"open"}');
+      select public.admin_document_cleanup_confirmed_v1('${actor}','${expenseCopy}','start',null,'${expenseHash}');`).stderr,
+      /cleanup_payment_review_required/);
+    assert.deepEqual(await (await remove(expenseCopy)).json(),{ok:true,expenseRemoved:true});
+    assert.equal(files.has(objectPath(expenseCopy)),false);
+    assert.ok(files.has(objectPath(expenseOriginal)));
+    assert.equal(exec(`select count(*) from document_links where document_id='${expenseCopy}'`),'0');
+    assert.equal(exec(`select count(*) from business_expenses where id='${retainedExpenseId}'`),'1');
+    assert.equal(exec('select sum(gross_cents) from business_expenses'),'20288');
+    assert.equal(summarizeLedger([],JSON.parse(exec('select json_agg(e) from business_expenses e'))).generalCostCents,20288);
+    assert.equal(exec('select count(*) from financial_events'),'2');
   } finally {
     if(existsSync(path.join(data,'postmaster.pid'))) ok(run('pg_ctl',['-D',data,'-m','fast','-w','stop']));
     const resolved=realpathSync(dir);

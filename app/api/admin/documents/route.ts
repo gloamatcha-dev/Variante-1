@@ -199,23 +199,51 @@ export async function POST(request:Request) {
       if(!uuid(input.id)||input.confirmed!==true)return json({error:'Löschung ausdrücklich bestätigen.'},400);
       if(write.identity.role!=='owner')return json({error:'Nur der Owner darf Dokumente löschen.'},403);
       let operation:string|null=null;
+      let verifiedHash:string|null=null;
       const cleanup=(step:string)=>admin.rpc('admin_document_cleanup_confirmed_v1',{
-        actor,target:input.id,step,operation,
+        actor,target:input.id,step,operation,verified_sha256:verifiedHash,
       });
       const pending=()=>json({error:'Löschung nicht bestätigt. Bitte denselben Beleg erneut auswählen und die Löschung fortsetzen.'},503);
       try{
+        const current=await admin.from('documents').select('id,kind,file_sha256,storage_path,mime_type,byte_size,cleanup_operation_id')
+          .eq('id',input.id).maybeSingle();
+        if(current.error)return pending();
+        if(!current.data)return json({error:'Das Dokument wurde nicht gefunden.'},404);
+        const row=current.data;
+        if(!row.cleanup_operation_id&&row.file_sha256===null&&['other','expense_receipt'].includes(row.kind)&&
+          row.storage_path===`${row.id}/original.pdf`&&row.mime_type==='application/pdf'&&
+          Number.isInteger(row.byte_size)&&row.byte_size>0&&row.byte_size<=fileLimit){
+          const hashPrivatePdf=async(path:string)=>{
+            const file=await admin.storage.from(bucket).download(path);
+            if(file.error||!file.data||file.data.size!==row.byte_size)
+              throw Error('Integrität der PDF-Datei konnte nicht geprüft werden.');
+            const bytes=Buffer.from(await file.data.arrayBuffer());
+            if(fileType(bytes)?.[0]!=='application/pdf')throw Error('Ungültige PDF-Datei.');
+            return createHash('sha256').update(bytes).digest('hex');
+          };
+          try{
+            const digest=await hashPrivatePdf(row.storage_path);
+            const canonical=await admin.from('documents').select('id,kind,storage_path').eq('file_sha256',digest).maybeSingle();
+            if(canonical.error)return pending();
+            const copy=canonical.data;
+            if(copy&&uuid(copy.id)&&copy.id!==row.id&&copy.kind===row.kind&&copy.storage_path===`${copy.id}/original.pdf`&&
+              await hashPrivatePdf(copy.storage_path)===digest)verifiedHash=digest;
+          }catch{
+            return json({error:'Die Dateiintegrität der Dublette oder des aufzubewahrenden Originals konnte nicht bestätigt werden.'},409);
+          }
+        }
         const started=await cleanup('start');
         if(started.error){
           if(started.error.code==='42501')return json({error:'Nur der Owner darf Dokumente löschen.'},403);
           const reasons:Record<string,string>={
-            document_cleanup_protected_evidence:'Das Dokument ist ein geschützter Rechnungs-, Zahlungs- oder Geschäftsnachweis.',
+            document_cleanup_protected_evidence:'Der Rechnungs-, Zahlungs- oder Geschäftsnachweis bleibt erhalten. Fehlerhafte Ausgaben kannst du über die dokumentierte Stornierung unter Ausgaben korrigieren.',
             document_cleanup_original_unverified:'Das private Original ist nicht eindeutig nachgewiesen.',
             document_cleanup_expense_origin_unknown:'Die verknüpfte Ausgabe ist eigenständig oder ihre ausschließliche Entstehung aus diesem Beleg ist nicht nachgewiesen.',
             document_cleanup_expense_shared:'Die Ausgabenbuchung hat weitere Belege oder keine eindeutige Verknüpfung.',
             document_cleanup_expense_protected:'Die Ausgabenbuchung wurde inhaltlich bearbeitet, storniert oder ist mit einem anderen Geschäftsvorgang verknüpft.',
             document_cleanup_period_protected:'Der Kostenmonat ist bestätigt oder der Finanzzeitraum geschlossen.',
             document_cleanup_review_required:'Für dieses Dokument fehlt ein gespeicherter Nachweis, dass es ohne Aufbewahrungsrisiko gelöscht werden darf.',
-            document_cleanup_draft_linked:'Der Beleg ist verknüpft. Es fehlt ein gespeicherter Nachweis, dass der Beleg und seine Verknüpfungen entfernt werden dürfen.',
+            document_cleanup_draft_linked:'Für den verknüpften Beleg fehlt ein sicherer Löschnachweis. Fehlerhafte Ausgaben kannst du über die dokumentierte Stornierung unter Ausgaben korrigieren.',
             document_cleanup_duplicate_unverified:'Die Übereinstimmung oder Verfügbarkeit des aufzubewahrenden Originals ist nicht nachgewiesen.',
             document_cleanup_duplicate_expense_unverified:'Für das aufzubewahrende Original fehlt eine eigenständige Ausgabenbuchung. Die vorhandene Ausgabe wird deshalb geschützt.',
             document_cleanup_retained_original:'Der Beleg ist das aufzubewahrende Original eines offenen Löschvorgangs.',
