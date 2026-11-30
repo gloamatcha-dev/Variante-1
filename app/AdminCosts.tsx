@@ -104,6 +104,7 @@ type ExpenseRow = {
   createdAt: string;
   updatedAt: string | null;
   cancelled?: boolean;
+  cancelledAt?: string|null;
   receiptLabels?: string[];
 };
 
@@ -137,6 +138,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
   // ── the ledger filters ──
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialFilter==='open'?'open':'all');
+  const [expenseScope,setExpenseScope]=useState<'active'|'cancelled'|'all'>('active');
 
   // ── the form ──
   const [analysisCategory,setAnalysisCategory]=useState<ExpenseCategory|'all'>('all');
@@ -398,12 +400,15 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
     is searching; the totals are what the period is.
   */
   const terms=search.trim().toLocaleLowerCase('de-DE').split(/\s+/).filter(Boolean);
-  const visible = expenses.filter(e => {
+  const scopedExpenses=expenses.filter(row=>expenseScope==='all'||Boolean(row.cancelled)===(expenseScope==='cancelled'));
+  const matchesExpense = (e:ExpenseRow) => {
     const searchable=[e.description,e.vendor,...(e.receiptLabels??[])].join(' ').toLocaleLowerCase('de-DE');
     return (channelFilter === "all" || e.channel === channelFilter)
-      && (statusFilter === "all" || e.paymentStatus === statusFilter)
+      && (statusFilter === "all" || !e.cancelled&&e.paymentStatus === statusFilter)
       && terms.every(term=>searchable.includes(term));
-  });
+  };
+  const visible=scopedExpenses.filter(matchesExpense);
+  const activeOverview=expenses.filter(row=>!row.cancelled&&matchesExpense(row));
   const pageCount=Math.max(1,Math.ceil(visible.length/10));
   const currentPage=Math.min(page,pageCount);
   const pageRows=visible.slice((currentPage-1)*10,currentPage*10);
@@ -571,7 +576,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
         reader who has already seen a Deckungsbeitrag has formed a view by
         the time a footnote arrives.
       */}
-      {expensesOnly ? <ExpenseCostOverview rows={visible} incomplete={s.isPartial}
+      {expensesOnly ? <ExpenseCostOverview rows={activeOverview} incomplete={s.isPartial}
         category={analysisCategory} onCategoryChange={setAnalysisCategory}/> : <>
       {s.isPartial && (
         <p className="ops-note ops-costs-partial" role="status">
@@ -773,6 +778,15 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
       {/* ── DAS KOSTENBUCH ── */}
       <section className="ops-expense-list" id="finance-expense-list" tabIndex={-1} aria-label="Ausgabenliste">
       <div className="ops-filter-row">
+        <label>Bestand
+          <select value={expenseScope} disabled={saving} onChange={event=>{
+            resetListControls();setStatusFilter('all');setExpenseScope(event.target.value as typeof expenseScope);
+          }}>
+            <option value="active">Aktive Ausgaben</option>
+            <option value="cancelled">Stornierte Ausgaben</option>
+            <option value="all">Alle Ausgaben</option>
+          </select>
+        </label>
         <label>Rechnung, Beschreibung oder Lieferant suchen
           <input type="search" value={search} onChange={event=>{resetListControls();setSearch(event.target.value);}} disabled={saving}/>
         </label>
@@ -789,7 +803,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
         <label>
           Zahlungsstatus
           <select value={statusFilter}
-            disabled={saving} onChange={e => {resetListControls();setStatusFilter(e.target.value as StatusFilter);}}>
+            disabled={saving||expenseScope==='cancelled'} onChange={e => {resetListControls();setStatusFilter(e.target.value as StatusFilter);}}>
             <option value="all">Alle</option>
             {EXPENSE_PAYMENT_STATUSES.map(st => (
               <option key={st} value={st}>{EXPENSE_PAYMENT_STATUS_LABEL[st]}</option>
@@ -797,7 +811,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
           </select>
         </label>
         <span className="ops-refresh-at">
-          {visible.length} gefiltert · {expenses.length} insgesamt
+          {visible.length} gefiltert · {scopedExpenses.length} insgesamt
         </span>
       </div>
 
@@ -834,9 +848,9 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
             return (
               <Fragment key={row.id}>
               <tr>
-                <td data-label="Auswahl"><input type="checkbox" aria-label={'Ausgabe auswählen: '+row.description}
+                <td data-label="Auswahl">{!row.cancelled&&<input type="checkbox" aria-label={'Ausgabe auswählen: '+row.description}
                   checked={selectedIds.includes(row.id)} disabled={saving||!currentPeriodReady||!eligible(row)||(!selectedIds.includes(row.id)&&selectedIds.length>=50)}
-                  onChange={event=>{const select=event.target.checked;setChecked(ids=>select?[...ids,row.id]:ids.filter(id=>id!==row.id));}}/></td>
+                  onChange={event=>{const select=event.target.checked;setChecked(ids=>select?[...ids,row.id]:ids.filter(id=>id!==row.id));}}/>}</td>
                 <td data-label="Datum">{fmtDate(row.occurredOn)}</td>
                 <td data-label="Kategorie">{EXPENSE_CATEGORY_LABEL[row.category] ?? row.category}</td>
                 {/*
@@ -868,16 +882,18 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
                     : formatCents(net, row.currency)}
                 </td>
                 <td data-label="Status">
-                  {EXPENSE_PAYMENT_STATUS_LABEL[row.paymentStatus] ?? row.paymentStatus}
+                  {row.cancelled?<><strong>Storniert</strong>{row.cancelledAt&&<small>{new Date(row.cancelledAt).toLocaleDateString('de-DE',{timeZone:'Europe/Berlin'})}</small>}</>
+                    : EXPENSE_PAYMENT_STATUS_LABEL[row.paymentStatus] ?? row.paymentStatus}
                 </td>
-                <td data-label="">
+                <td data-label="">{!row.cancelled&&<>
                   <button type="button" className="ops-refresh"
                     onClick={() => openEdit(row)} aria-expanded={editing?.id===row.id} disabled={saving||!currentPeriodReady||row.cancelled||editing?.id===row.id}>Ändern</button>
                   <button type="button" className="ops-refresh"
-                    onClick={() => void cancelExpense(row)} disabled={saving||!currentPeriodReady||row.cancelled||row.category==="payment_fee"}>{row.cancelled?"Storniert":"Stornieren"}</button>
+                    onClick={() => void cancelExpense(row)} disabled={saving||!currentPeriodReady||row.category==="payment_fee"}>Stornieren</button>
+                </>}
                 </td>
               </tr>
-              {editing?.id===row.id&&<tr className="ops-expense-edit-row"><td colSpan={11}>{expenseForm}</td></tr>}
+              {!row.cancelled&&editing?.id===row.id&&<tr className="ops-expense-edit-row"><td colSpan={11}>{expenseForm}</td></tr>}
               </Fragment>
             );
           })}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -10,6 +11,7 @@ import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { uuid } from '../lib/adminPortalModel.ts';
+import {financeRouteHandlers,emptyDashboardQuery} from './helpers/dashboardFinanceRoutes.mjs';
 import { summarizeExpenseEvidence } from '../lib/adminFinanceOverview.ts';
 import { buildFinanceSummary } from '../lib/financeSummary.ts';
 import { portalPeriod, summarizeLedger } from '../lib/adminPortalFinance.ts';
@@ -314,6 +316,9 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     exec(sql('20261122011232_accounting_manual_cancellation.sql').match(/create function public.admin_cancel_manual_position_v1\([\s\S]*?\n\$\$;/)[0]);
     exec(sql('20261130010000_document_archive_and_correction.sql'));
     exec(sql('20261130020000_owner_document_expense_correction.sql'));
+    exec(sql('20261130030000_document_discard_and_expense_history.sql'));
+    let browserListIds=[];
+    let failRemovalPath;
     const api={
       from:()=>({select:()=>({eq:(column,value)=>({maybeSingle:async()=>{
         assert.ok(['id','file_sha256'].includes(column));
@@ -322,9 +327,19 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
       }})})}),
       storage:{from:()=>({
         download:async name=>({data:files.has(name)?new Blob([files.get(name)]):null,error:null}),
-        remove:async names=>{for(const name of names){files.delete(name);exec(`delete from storage.objects where name=${quote(name)}`);}return {error:null};},
+        remove:async names=>{
+          if(names.includes(failRemovalPath))return {error:{message:'fixture storage failure'}};
+          for(const name of names){files.delete(name);exec(`delete from storage.objects where name=${quote(name)}`);}
+          return {error:null};
+        },
       })},
       rpc:async(name,args)=>{
+        if(name==='admin_manual_cancellation_status_v1')
+          return {data:args.ids.filter(id=>exec(`select public.accounting_is_cancelled_v1('business_expense',${quote(id)})`)==='t'),error:null};
+        if(name==='admin_discardable_archived_documents_v1'){
+          const result=exec(`select to_jsonb(public.admin_discardable_archived_documents_v1(array[${args.ids.map(quote).join(',')}]::uuid[]))`);
+          return {data:JSON.parse(result),error:null};
+        }
         assert.ok(['admin_remove_document_only_v1','admin_archive_document_v1','admin_correct_document_expense_v1'].includes(name));
         const params=name==='admin_correct_document_expense_v1'?[args.actor,args.target]
           :name==='admin_archive_document_v1'?[args.actor,args.target,args.verified_sha256]
@@ -335,14 +350,22 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
       },
     };
     const source=readFileSync(new URL('../app/api/admin/documents/route.ts',import.meta.url),'utf8');
-    const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
+    const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
     const exports={};
     const require=createRequire(import.meta.url);
     vm.runInNewContext(code,{exports,Response,Buffer,Error,URL,require(name){
       if(name.includes('adminActionRoute'))return {requireAdminIdentity:async()=>({ok:true,identity:{role:'owner'},session:{userId:actor}})};
       if(name.includes('supabaseAdmin'))return {getSupabaseAdmin:()=>api};
       if(name.includes('adminPortalModel'))return {uuid};
-      if(name.includes('adminPortalRead'))return {};
+      if(name.includes('adminPortalRead'))return {readPortalPages:async(_,table,filter)=>{
+        assert.ok(['documents','document_links','business_expenses'].includes(table));
+        if(table==='business_expenses'){
+          const ids=filter({in:(_column,values)=>values});
+          return JSON.parse(exec(`select coalesce(json_agg(t),'[]') from business_expenses t where id in (${ids.map(quote).join(',')})`));
+        }
+        const idField=table==='documents'?'id':'document_id';
+        return JSON.parse(exec(`select coalesce(json_agg(t),'[]') from ${table} t where ${idField} in (${browserListIds.map(quote).join(',')})`));
+      }};
       return require(name);
     }});
     const remove=(id,mode='document_only')=>exports.POST(new Request('http://local.invalid/api/admin/documents',{method:'POST',
@@ -428,9 +451,9 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
       update business_expenses set channel='event',payment_status='paid' where id='${legitimate}';`);
     assert.equal(exec(`select channel||':'||payment_status from business_expenses where id='${mistaken}'`),'event:paid');
     exec(`insert into business_expenses(occurred_on,category,description,gross_cents,vat_cents,channel,payment_status,created_by)
-      select case when n<=16 then '2026-09-15'::date else '2026-10-15'::date end,
-        'general','Vistaprint-Abnahme weitere Ausgabe',case when n=16 then 3452 when n=22 then 4328 else 3000 end,
-        case when n=22 then 784 else 400 end,'internal','paid','${actor}' from generate_series(1,22) n;`);
+      select case when n<=17 then '2026-09-15'::date else '2026-10-15'::date end,
+        'general','Vistaprint-Abnahme weitere Ausgabe',case when n<17 then 2800 when n=17 then 3652 when n=22 then 4128 else 3800 end,
+        case when n<=4 then null when n=22 then 684 else 500 end,'internal','paid','${actor}' from generate_series(1,22) n;`);
     const totals=()=>{
       const rows=JSON.parse(exec(`select json_agg(e) from business_expenses e
         where (id in ('${mistaken}','${legitimate}') or description='Vistaprint-Abnahme weitere Ausgabe')
@@ -438,10 +461,12 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
       const overview=summarizeExpenseEvidence([],rows,new Set());
       const monthly=month=>summarizeExpenseEvidence([],rows.filter(row=>row.occurred_on.startsWith(month)),new Set()).expenses.grossCents;
       return [overview.expenses.grossCents,overview.paid.grossCents,summarizeLedger([],rows).generalCostCents,
-        overview.expenses.taxCents,monthly('2026-09'),monthly('2026-10'),overview.expenses.count];
+        rows.reduce((sum,row)=>sum+(row.vat_cents??0),0),monthly('2026-09'),monthly('2026-10'),overview.expenses.count,
+        rows.filter(row=>row.occurred_on.startsWith('2026-09')).length,rows.filter(row=>row.occurred_on.startsWith('2026-10')).length,
+        rows.filter(row=>row.vat_cents===null).length,overview.open.count];
     };
     assert.deepEqual(await (await remove(vista)).json(),{ok:true,archived:true,expenseCancelled:false});
-    const before=[79056,79056,79056,10985,59728,19328,24];
+    const before=[79056,79056,79056,10985,59728,19328,24,19,5,4,0];
     assert.deepEqual(totals(),before);
     assert.match(query(`select public.admin_correct_document_expense_v1('${viewer}','${vista}')`).stderr,/cleanup_forbidden/);
     assert.equal(exec("select has_function_privilege('authenticated','public.admin_correct_document_expense_v1(uuid,uuid)','execute')"),'f');
@@ -460,12 +485,128 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     exec('drop trigger fail_correction_audit on admin_activity_log');
     for(let attempt=0;attempt<2;attempt++)
       assert.deepEqual(await (await remove(vista,'correct_expense')).json(),{ok:true,archived:true,expenseCancelled:true});
-    assert.deepEqual(totals(),[71274,71274,71274,9742,51946,19328,23]);
+    assert.deepEqual(totals(),[71274,71274,71274,9742,51946,19328,23,18,5,4,0]);
     assert.equal(exec(`select gross_cents||':'||channel||':'||payment_status from business_expenses where id='${legitimate}'`),'3494:event:paid');
     assert.equal(exec(`select public.accounting_is_cancelled_v1('business_expense','${legitimate}')`),'f');
     assert.equal(exec(`select count(*) from storage.objects where name='${objectPath(vista)}'`),'1');
     assert.equal(exec(`select count(*) from admin_activity_log where action='manual_position_cancelled' and entity_id='${mistaken}'`),'1');
     assert.equal(exec(`select metadata->>'previous_payment_status' from admin_activity_log where action='document_expense_corrected' and entity_id='${vista}'`),'paid');
+    const financeRoutes=financeRouteHandlers({
+      from:()=>emptyDashboardQuery(),
+      rpc:async(name,args)=>{
+        if(name!=='read_cost_finance_basis_v1')return {data:null,error:null};
+        const effective=JSON.parse(exec(`select coalesce(json_agg(e),'[]') from business_expenses e
+          where (id in ('${mistaken}','${legitimate}') or description='Vistaprint-Abnahme weitere Ausgabe')
+            and occurred_on>=${quote(args.p_from)} and occurred_on<${quote(args.p_to)}
+            and not public.accounting_is_cancelled_v1('business_expense',id)`));
+        return {data:{expenses:effective,events:[],subjects:[],coverage:[],generalCoverage:[],months:[],providerEvidence:[],undatedEvents:0},error:null};
+      },
+    });
+    for(const action of ['summary','export']){
+      const response=await financeRoutes.finance(new Request('http://local.invalid/api/admin/finance',{method:'POST',
+        body:JSON.stringify({action,period:'custom',from:'2026-09-01',to:'2026-11-30'})}));
+      const data=await response.json();
+      assert.equal(response.status,200,JSON.stringify(data));
+      assert.equal(data.summary.generalCostCents,71274);
+      if(action==='export'){
+        assert.equal(data.expenses.length,23);
+        assert.ok(data.expenses.some(row=>row.id===legitimate));
+        assert.ok(!data.expenses.some(row=>row.id===mistaken));
+      }
+    }
+
+    const uploaded=(n,extension,metadata='',uploadedAudit=true)=>{
+      const id=fixtureId(n);
+      const storagePath=id+'/original.'+extension;
+      const bytes=extension==='pdf'?Buffer.from('%PDF-1.4\n1 0 obj\n<</Type /Catalog>>\nendobj\n% Fixture '+n+'\n%%EOF\n')
+        : Buffer.from(extension==='png'?'89504e470d0a1a0a0000000049454e44ae426082':'ffd8ffdb00040000ffd9','hex');
+      const hash=createHash('sha256').update(bytes).digest('hex');
+      files.set(storagePath,bytes);
+      exec(`insert into documents(id,kind,title,storage_path,file_sha256) values
+        ('${id}','expense_receipt','Synthetischer Fehl-Upload','${storagePath}','${hash}');
+        insert into storage.objects values ('gloa-finance-documents','${storagePath}');`);
+      if(metadata)exec(`update documents set ${metadata} where id='${id}'`);
+      if(uploadedAudit)exec(`select public.record_admin_activity('${actor}','documents','document_uploaded','document','${id}',
+        'Fixture',gen_random_uuid(),'{}');`);
+      return [id,storagePath];
+    };
+    for(const [n,ext,fields] of [[60,'pdf',''],[61,'pdf',"invoice_number='OCR-1',gross_cents=1000,currency='EUR'"],
+      [62,'jpg',''],[63,'pdf',"issuer='Korrigierter Aussteller',tax_cents=190,gross_cents=1190,net_cents=1000,currency='EUR',payment_status='paid'"]]){
+      const [id,storagePath]=uploaded(n,ext,fields);
+      assert.deepEqual(await (await remove(id)).json(),{ok:true,expenseRemoved:false});
+      assert.equal(files.has(storagePath),false);
+      assert.equal(exec(`select count(*) from storage.objects where name='${storagePath}'`),'0');
+      assert.equal(exec(`select count(*) from documents where id='${id}'`),'0');
+      assert.equal((await remove(id)).status,404);
+    }
+    const [shared,pathShared]=uploaded(64,'png');
+    const sharedSibling=fixtureId(65);
+    exec(`insert into documents(id,kind,title,storage_path) values ('${sharedSibling}','other','Geteilte Datei','${pathShared}')`);
+    assert.deepEqual(await (await remove(shared)).json(),{ok:true,archived:true,expenseCancelled:false});
+    assert.ok(files.has(pathShared));
+    assert.equal(exec(`select storage_path from documents where id='${sharedSibling}'`),pathShared);
+    const [unclear,pathUnclear]=uploaded(66,'pdf','',false);
+    assert.deepEqual(await (await remove(unclear)).json(),{ok:true,archived:true,expenseCancelled:false});
+    assert.ok(files.has(pathUnclear));
+    const [archived,pathArchived]=uploaded(67,'png');
+    exec(`select public.admin_archive_document_v1('${actor}','${archived}',null)`);
+    assert.equal(exec(`select '${archived}'::uuid=any(public.admin_discardable_archived_documents_v1(array['${archived}'::uuid]))`),'t');
+    assert.deepEqual(await (await remove(archived)).json(),{ok:true,expenseRemoved:false});
+    assert.equal(files.has(pathArchived),false);
+    assert.equal(exec(`select count(*) from documents where id='${archived}'`),'0');
+    const [retryId,retryPath]=uploaded(69,'pdf');
+    failRemovalPath=retryPath;
+    assert.equal((await remove(retryId)).status,503);
+    assert.ok(files.has(retryPath));
+    const operation=exec(`select cleanup_operation_id from documents where id='${retryId}'`);
+    assert.match(operation,/^[a-f0-9-]{36}$/);
+    assert.match(query(`insert into documents(id,kind,title,storage_path) values ('${fixtureId(70)}','other','Pending path claim','${retryPath}')`).stderr,/cleanup_pending/);
+    failRemovalPath=undefined;
+    assert.deepEqual(await (await remove(retryId)).json(),{ok:true,expenseRemoved:false});
+    assert.equal(files.has(retryPath),false);
+
+    const browserScript=process.env.GLOA_DOCUMENT_BROWSER_SCRIPT;
+    if(browserScript){
+      const [browserUpload,browserPath]=uploaded(68,'pdf');
+      browserListIds=[browserUpload,vista,secondVista];
+      const listResponse=await exports.POST(new Request('http://local.invalid/api/admin/documents',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({action:'list'})}));
+      const list=await listResponse.json();
+      assert.ok(list.cancelledExpenseIds?.includes(mistaken),JSON.stringify(list.cancelledExpenseIds??list.error));
+      const bridge=createHttpServer(async(req,res)=>{
+        try{
+          const chunks=[];
+          for await(const chunk of req)chunks.push(chunk);
+          const host='http://127.0.0.1:'+bridge.address().port;
+          if(req.url==='/api/admin/costs'){
+            const period=JSON.parse(Buffer.concat(chunks).toString());
+            const rows=JSON.parse(exec(`select json_agg(e) from business_expenses e
+              where id in ('${mistaken}','${legitimate}') or description='Vistaprint-Abnahme weitere Ausgabe'`));
+            const expenses=rows.map(row=>({id:row.id,occurredOn:row.occurred_on,category:row.category,channel:row.channel,
+              paymentStatus:row.payment_status,grossCents:row.gross_cents,vatCents:row.vat_cents,currency:'EUR',
+              description:row.id===mistaken?'Vistaprint 77,82 EUR':row.id===legitimate?'Vistaprint 34,94 EUR':row.description,
+              cancelled:row.id===mistaken,cancelledAt:row.id===mistaken?'2026-11-30T12:00:00Z':null}));
+            res.setHeader('content-type','application/json');
+            res.end(JSON.stringify({ok:true,expenses,summary:buildFinanceSummary({period,orders:[],expenses:expenses.filter(row=>!row.cancelled)})}));
+            return;
+          }
+          const reply=await exports.POST(new Request(host+'/api/admin/documents',{method:'POST',
+            headers:{'content-type':'application/json',origin:host},body:Buffer.concat(chunks)}));
+          res.writeHead(reply.status,Object.fromEntries(reply.headers));
+          res.end(Buffer.from(await reply.arrayBuffer()));
+        }catch(error){res.writeHead(500);res.end(String(error));}
+      });
+      await new Promise(resolve=>bridge.listen(0,'127.0.0.1',resolve));
+      try{
+        const child=spawn(process.execPath,[browserScript,String(bridge.address().port)],{env:process.env,stdio:'inherit',windowsHide:true});
+        const result=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
+        assert.equal(result,0);
+        assert.equal(exec(`select count(*) from documents where id='${browserUpload}'`),'0');
+        assert.equal(exec(`select count(*) from storage.objects where name='${browserPath}'`),'0');
+        assert.equal(files.has(browserPath),false);
+        assert.deepEqual(totals(),[71274,71274,71274,9742,51946,19328,23,18,5,4,0]);
+      }finally{await new Promise(resolve=>bridge.close(resolve));}
+    }
   } finally {
     if(existsSync(path.join(data,'postmaster.pid'))) ok(run('pg_ctl',['-D',data,'-m','fast','-w','stop']));
     const resolved=realpathSync(dir);

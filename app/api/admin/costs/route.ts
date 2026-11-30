@@ -377,6 +377,9 @@ export async function POST(request: Request): Promise<Response> {
     });
     if(cancelled.error||!Array.isArray(cancelled.data))return json({error:'Stornostatus nicht verfügbar.'},503);
     const cancelledIds=new Set(cancelled.data);
+    const dates=cancelledIds.size?await admin.rpc('admin_expense_cancellation_dates_v1',{ids:[...cancelledIds]}):{data:[],error:null};
+    if(dates.error||!Array.isArray(dates.data))return json({error:'Stornierungsdaten nicht verfügbar.'},503);
+    const cancelledDates=new Map((dates.data as {id:string;cancelled_at:string}[]).map(row=>[row.id,row.cancelled_at]));
     const expenses: FinanceExpenseRow[] = expenseRecords
       .filter(e=>!cancelledIds.has(e.id))
       .filter(e => isExpenseCategory(e.category))
@@ -415,6 +418,7 @@ export async function POST(request: Request): Promise<Response> {
       expenses: expenseRecords.map(e => ({
         id: e.id,
         cancelled:cancelledIds.has(e.id),
+        cancelledAt:cancelledDates.get(e.id)??null,
         receiptLabels:receiptLabels.get(e.id)??[],
         occurredOn: e.occurred_on,
         category: e.category,

@@ -66,14 +66,23 @@ export function AdminPortalDocuments(){
   const [cleanupId,setCleanupId]=useState<string|null>(null);
   const [cleanupError,setCleanupError]=useState('');
   const [removedIds,setRemovedIds]=useState<string[]>([]);
+  const [purgedIds,setPurgedIds]=useState<string[]>([]);
+  const [correctedIds,setCorrectedIds]=useState<string[]>([]);
   const [showArchive,setShowArchive]=useState(false);
   const deleting=useRef(false);
   const allDocs=(data?.documents??[]) as PortalRow[];
-  const docs=allDocs.filter(row=>showArchive?Boolean(row.archived_at):!row.archived_at&&!removedIds.includes(String(row.id)));
+  const docs=allDocs.filter(row=>!purgedIds.includes(String(row.id))&&
+    (showArchive?Boolean(row.archived_at):!row.archived_at&&!removedIds.includes(String(row.id))));
   const links=(data?.links??[]) as PortalRow[];
   const invoiceTypes=(data?.invoiceTypes??{}) as PortalRow;
   const selected=docs.find(row=>row.id===selectedId)??null;
-  const expenseDocumentIds=new Set(links.filter(link=>link.subject_type==='business_expense').map(link=>link.document_id));
+  const expenseLinks=links.filter(link=>link.subject_type==='business_expense');
+  const cancelledExpenseIds=new Set((data?.cancelledExpenseIds??[]) as string[]);
+  const expenseDocumentIds=new Set(expenseLinks.filter(link=>!cancelledExpenseIds.has(String(link.subject_id))&&
+    !correctedIds.includes(String(link.document_id))).map(link=>link.document_id));
+  const cancelledDocumentIds=new Set([...correctedIds,...expenseLinks.filter(link=>cancelledExpenseIds.has(String(link.subject_id)))
+    .map(link=>String(link.document_id))]);
+  const discardableArchive=new Set((data?.discardableArchivedIds??[]) as string[]);
   const range=documentPeriod(filters);
   const orderReferences=(data?.orderReferences??{}) as Record<string,string[]>;
   const filtered=filterDocuments(docs,filters,expenseDocumentIds,invoiceTypes,orderReferences,range);
@@ -92,9 +101,10 @@ export function AdminPortalDocuments(){
   const registeredInvoice=typeof selected?.storage_path==='string'&&selected.storage_path.startsWith('invoice-register/');
   const cleanupPending=Boolean(selected?.cleanup_operation_id);
   const cleanupDocument=docs.find(row=>row.id===cleanupId);
-  const deleteButton=(row:PortalRow)=>data?.canCleanup===true&&(!row.archived_at||expenseDocumentIds.has(row.id))&&
+  const deleteButton=(row:PortalRow)=>data?.canCleanup===true&&
+    (!row.archived_at||expenseDocumentIds.has(row.id)||discardableArchive.has(String(row.id)))&&
     <button type="button" disabled={busy} onClick={()=>{setCleanupError('');setCleanupId(String(row.id));}}>
-      <span aria-hidden="true">🗑︎</span> Löschen
+      <span aria-hidden="true">🗑︎</span> {row.archived_at&&expenseDocumentIds.has(row.id)?'Ausgabe korrigieren':'Dokument entfernen'}
     </button>;
   const cards=(ocrReview?.documents??[]).map(part=>({part,status:documentCardStatus(
     part.review.fields,partDigests[part.from],Array.isArray(data?.documents)&&!error?allDocs:null,
@@ -405,6 +415,7 @@ export function AdminPortalDocuments(){
         }},
         {key:'expense_assignment',title:'Ausgabenbuchung',render:r=>expenseDocumentIds.has(r.id)
           ? <span className="portal-chip portal-expense-assignment">Bereits zugeordnet</span>
+          : cancelledDocumentIds.has(String(r.id))?<span className="portal-chip">Ausgabe storniert</span>
           : r.kind==='expense_receipt' ? 'Nicht zugeordnet' : '—'},
       ]}/>
       <nav className="portal-pagination" aria-label="Dokumentenseiten">
@@ -418,7 +429,12 @@ export function AdminPortalDocuments(){
       aria-labelledby="document-cleanup-title" aria-describedby="document-cleanup-description"
       onCancel={event=>{event.preventDefault();event.stopPropagation();if(!deleting.current)setCleanupId(null);}}>
       <h2 id="document-cleanup-title">Dokument entfernen?</h2>
-      <p id="document-cleanup-description">„Nur Dokument entfernen“ lässt die Ausgabe bestehen. Mit „Dokument und fehlerhafte Ausgabe entfernen“ bestätigst du als Owner ausdrücklich, dass die zugehörige GLOA-Ausgabe fehlerhaft ist und storniert werden soll. Geschützte Originale bleiben im Archiv.</p>
+      <p><strong>{text(cleanupDocument.title)}</strong>{cleanupDocument.invoice_number?<> · {text(cleanupDocument.invoice_number)}</>:null}
+        {cleanupDocument.issued_on?<> · {date(cleanupDocument.issued_on)}</>:null}
+        {cleanupDocument.gross_cents!=null?<> · {documentAmount(cleanupDocument.gross_cents,cleanupDocument.currency)}</>:null}</p>
+      <p id="document-cleanup-description">{expenseDocumentIds.has(cleanupDocument.id)
+        ? 'Die reine Dokumentenentfernung lässt die Ausgabe bestehen. Mit der Finanzkorrektur bestätigst du, dass die zugehörige GLOA-Ausgabe fehlerhaft ist und storniert werden soll. Geschützte Originale bleiben im Archiv.'
+        : 'Das Dokument wird endgültig gelöscht, wenn es ungenutzt und löschbar ist. Andernfalls bleibt es geschützt im Archiv.'}</p>
       {cleanupError&&<p role="alert">{cleanupError}</p>}
       <form onSubmit={async event=>{
         event.preventDefault();
@@ -431,6 +447,8 @@ export function AdminPortalDocuments(){
           const result=await portalRequest(endpoint,{action:'cleanup_document',id,confirmed:true,mode});
           if(result?.ok!==true)throw Error('Löschung konnte nicht bestätigt werden.');
           setRemovedIds(ids=>[...ids,id]);
+          if(result.archived!==true)setPurgedIds(ids=>[...ids,id]);
+          if(result.expenseCancelled===true)setCorrectedIds(ids=>[...ids,id]);
           setSelectedId(current=>current===id?null:current);
           setCleanupId(null);setNotice(result.archived===true
             ? result.expenseCancelled===true?'Dokument im Archiv erhalten und fehlerhafte Ausgabe storniert.':'Dokument archiviert. Bestehende Buchungen und Zahlungen bleiben erhalten.'
@@ -443,14 +461,17 @@ export function AdminPortalDocuments(){
       }}>
         <div className="portal-document-delete-actions">
           <button type="button" autoFocus disabled={busy} onClick={()=>setCleanupId(null)}>Abbrechen</button>
-          <button type="submit" value="document_only" disabled={busy||Boolean(cleanupDocument.archived_at)}>Nur Dokument entfernen</button>
-          <button type="submit" value="correct_expense" disabled={busy||!expenseDocumentIds.has(cleanupDocument.id)}>Dokument und fehlerhafte Ausgabe entfernen</button>
+          {(!cleanupDocument.archived_at||discardableArchive.has(String(cleanupDocument.id)))&&
+            <button type="submit" value="document_only" disabled={busy}>{expenseDocumentIds.has(cleanupDocument.id)?'Nur Dokument entfernen':'Dokument entfernen'}</button>}
+          {expenseDocumentIds.has(cleanupDocument.id)&&
+            <button type="submit" value="correct_expense" disabled={busy}>Dokument und fehlerhafte Ausgabe entfernen</button>}
         </div>
       </form>
     </dialog>}
     <RecordDetails row={selected} title={text(selected?.title)} onClose={()=>setSelectedId(null)}>
       {selected&&<>
         <AdminDocumentFacts row={selected}/>
+        {cancelledDocumentIds.has(String(selected.id))&&<p>Ausgabe storniert</p>}
         {Boolean(selected.archived_at)&&<p>Archiviert am {date(String(selected.archived_at).slice(0,10))}. Original und Verknüpfungen bleiben erhalten.</p>}
         {cleanupPending&&<p>Löschung offen. Zuordnung und Bearbeitung sind gesperrt.</p>}
         {deleteButton(selected)}

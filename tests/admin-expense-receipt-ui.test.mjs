@@ -79,6 +79,7 @@ test('server links mark assigned receipts in both views and refreshed saved meta
     '../../../../lib/adminActionRoute.ts':{requireAdminIdentity:async()=>({ok:true,session:{userId:documentId},identity:{role:'admin'}})},
     '../../../../lib/adminPortalRead.ts':{readPortalPages:async(_,table)=>structuredClone(table==='documents'?[receipt,assigned]:links)},
     '../../../../lib/supabaseAdmin':{getSupabaseAdmin:()=>({rpc:async(name,args)=>{
+      if(name==='admin_manual_cancellation_status_v1')return {data:[],error:null};
       assert.equal(name,'admin_accounting_document_v1');
       assert.equal(args.p_action,'update');
       receipt={...receipt,...args.p};

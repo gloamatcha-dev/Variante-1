@@ -12,7 +12,7 @@ const BusinessTable=()=>null;
 const RecordDetails=()=>null;
 const noop=()=>null;
 
-function portal(canCleanup=true,links=[],documentOverrides={},failure){
+function portal(canCleanup=true,links=[],documentOverrides={},failure,cancelledExpenseIds=[]){
   const state=[];
   let cursor=0,refreshes=0;
   const requests=[];
@@ -30,10 +30,10 @@ function portal(canCleanup=true,links=[],documentOverrides={},failure){
     if(name==='react')return react;
     if(name.endsWith('AdminPortalShared'))return {BusinessTable,RecordDetails,ReadState:noop,
       portalRequest:async(_,request)=>{requests.push(request);if(failure)throw Error(failure);return {ok:true};},
-      usePortalRead:()=>({data:{documents:[row],links,canCleanup},refresh:()=>refreshes++})};
+      usePortalRead:()=>({data:{documents:[row],links,canCleanup,cancelledExpenseIds},refresh:()=>refreshes++})};
     if(name.includes('adminPortalModel'))return {text:String,date:String,label:String};
     if(name==='../lib/documentList.ts')return require(name);
-    if(name.startsWith('.'))return {AdminDocumentFacts:noop};
+    if(name.startsWith('.'))return {AdminDocumentFacts:noop,documentAmount:String};
     return require(name);
   }});
   const render=()=>{cursor=0;return exports.AdminPortalDocuments();};
@@ -48,7 +48,7 @@ function find(node,match){
 const byType=type=>node=>node.type===type;
 const submit=mode=>({preventDefault(){},nativeEvent:{submitter:{getAttribute:()=>mode}}});
 const deleteAction=app=>find(find(app.render(),byType(RecordDetails)),
-  node=>node.type==='button'&&Array.isArray(node.props.children)&&node.props.children.includes(' Löschen'));
+  node=>node.type==='button'&&Array.isArray(node.props.children)&&node.props.children.includes('Dokument entfernen'));
 function open(app){
   find(app.render(),byType(BusinessTable)).props.onOpen(app.row);
 }
@@ -61,6 +61,7 @@ test('cancel keeps the document; confirm removes it from stale list and closes i
   deleteAction(app).props.onClick();
   const dialog=()=>find(app.render(),byType('dialog'));
   assert.equal(find(dialog(),byType('h2')).props.children,'Dokument entfernen?');
+  assert.equal(find(dialog(),node=>node.props?.value==='correct_expense'),undefined);
   find(dialog(),node=>node.props?.children==='Abbrechen').props.onClick();
   assert.equal(dialog(),undefined);
   assert.equal(app.requests.length,0);
@@ -108,7 +109,16 @@ test('an archived receipt still offers the explicit Owner correction',async()=>{
   find(app.render(),node=>node.type==='select'&&node.props?.value==='active').props.onChange({target:{value:'archive'}});
   find(app.render(),byType(BusinessTable)).props.rowActions(app.row).props.onClick();
   const dialog=find(app.render(),byType('dialog'));
-  assert.equal(find(dialog,node=>node.props?.value==='document_only').props.disabled,true);
+  assert.equal(find(dialog,node=>node.props?.value==='document_only'),undefined);
   await find(dialog,byType('form')).props.onSubmit(submit('correct_expense'));
   assert.equal(app.requests[0].mode,'correct_expense');
+});
+
+test('archive retains the cancelled expense label without offering a second correction',()=>{
+  const app=portal(true,[{document_id:'fixture',subject_type:'business_expense',subject_id:'cancelled'}],
+    {kind:'expense_receipt',archived_at:'2026-11-30'},undefined,['cancelled']);
+  find(app.render(),node=>node.type==='select'&&node.props?.value==='active').props.onChange({target:{value:'archive'}});
+  const table=find(app.render(),byType(BusinessTable));
+  assert.equal(table.props.rowActions(app.row),false);
+  assert.equal(table.props.columns.find(col=>col.key==='expense_assignment').render(app.row).props.children,'Ausgabe storniert');
 });

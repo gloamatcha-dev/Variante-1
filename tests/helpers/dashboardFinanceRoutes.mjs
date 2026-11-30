@@ -11,8 +11,9 @@ const require=createRequire(import.meta.url),ts=require('typescript');
 export function financeRouteHandlers(admin,role='owner') {
   return Object.fromEntries(['finance','dashboard-summary'].map(endpoint=>{
     const compiled={exports:{}};
+    const routeRequire=createRequire(new URL(`../../app/api/admin/${endpoint}/route.ts`,import.meta.url));
     const js=ts.transpileModule(fs.readFileSync(`app/api/admin/${endpoint}/route.ts`,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-    const localRequire=name=>name.includes('adminPortalFinanceRead')?{readFinanceSummary}:name.includes('adminPortalFinance')?{portalPeriod}:name.includes('adminPortalRead')?{readPortalPages}:name.includes('historicalShopTests')?historicalShopTests:name.includes('adminActionRoute')?{requireAdminIdentity:async()=>({ok:true,identity:{role}})}:name.includes('supabaseAdmin')?{getSupabaseAdmin:()=>admin}:name.includes('adminRoles')?{canWrite:r=>['owner','admin'].includes(r)}:name.includes('inventoryRules')?{stockStatus:()=> 'ok'}:require(name);
+    const localRequire=name=>name.includes('adminPortalFinanceRead')?{readFinanceSummary}:name.includes('adminPortalFinance')?{portalPeriod}:name.includes('adminPortalRead')?{readPortalPages}:name.includes('historicalShopTests')?historicalShopTests:name.includes('adminActionRoute')?{requireAdminIdentity:async()=>({ok:true,identity:{role}})}:name.includes('supabaseAdmin')?{getSupabaseAdmin:()=>admin}:name.includes('adminRoles')?{canWrite:r=>['owner','admin'].includes(r)}:name.includes('inventoryRules')?{stockStatus:()=> 'ok'}:routeRequire(name);
     vm.runInNewContext(js,{module:compiled,exports:compiled.exports,require:localRequire,Response,Request,Date,Intl,console});
     return [endpoint,compiled.exports.POST];
   }));

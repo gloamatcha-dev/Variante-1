@@ -113,7 +113,17 @@ export async function POST(request:Request) {
           else if(typeof row.original_id==='string')invoiceTypes[row.document_id]='correction';
         }
       }
-      return json({ok:true,documents,links,invoiceTypes,orderReferences,canCleanup:gate.identity.role==='owner',canReadRegisteredInvoices:gate.identity.role==='owner'});
+      const canCleanup=gate.identity.role==='owner';
+      const expenseIds=[...new Set(links.filter(l=>l.subject_type==='business_expense').map(l=>l.subject_id).filter(uuid))];
+      const archivedIds=canCleanup?documents.filter(d=>d.archived_at).map(d=>d.id).filter(uuid):[];
+      const [cancelled,discardable]=await Promise.all([
+        expenseIds.length?admin.rpc('admin_manual_cancellation_status_v1',{subject:'business_expense',ids:expenseIds}):{data:[],error:null},
+        archivedIds.length?admin.rpc('admin_discardable_archived_documents_v1',{ids:archivedIds}):{data:[],error:null},
+      ]);
+      if(cancelled.error||discardable.error||!Array.isArray(cancelled.data)||!Array.isArray(discardable.data))
+        return json({error:'Archiv- oder Stornierungsstatus konnte nicht geladen werden.'},503);
+      return json({ok:true,documents,links,invoiceTypes,orderReferences,cancelledExpenseIds:cancelled.data,
+        discardableArchivedIds:discardable.data,canCleanup,canReadRegisteredInvoices:canCleanup});
     }
     if(action==='expense_receipt_targets'&&!multipart){
       if(!uuid(input.id))return json({error:'Bitte einen Beleg wählen.'},400);
@@ -236,8 +246,7 @@ export async function POST(request:Request) {
         if(current.error)return pending();
         if(!current.data)return json({error:'Das Dokument wurde nicht gefunden.'},404);
         const row=current.data;
-        if(row.archived_at)return await archive();
-        if(!row.cleanup_operation_id&&row.file_sha256===null&&['other','expense_receipt'].includes(row.kind)&&
+        if(!row.archived_at&&!row.cleanup_operation_id&&row.file_sha256===null&&['other','expense_receipt'].includes(row.kind)&&
           row.storage_path===`${row.id}/original.pdf`&&row.mime_type==='application/pdf'&&
           Number.isInteger(row.byte_size)&&row.byte_size>0&&row.byte_size<=fileLimit){
           const hashPrivatePdf=async(path:string)=>{
@@ -262,6 +271,7 @@ export async function POST(request:Request) {
           if(started.error.code==='42501')return json({error:'Nur der Owner darf Dokumente löschen.'},403);
           const reasons:Record<string,string>={
             document_cleanup_protected_evidence:'Der Rechnungs-, Zahlungs- oder Geschäftsnachweis bleibt erhalten. Fehlerhafte Ausgaben kannst du über die dokumentierte Stornierung unter Ausgaben korrigieren.',
+            document_cleanup_shared_file:'Die Datei wird von einem weiteren Dokument verwendet und bleibt erhalten.',
             document_cleanup_original_unverified:'Das private Original ist nicht eindeutig nachgewiesen.',
             document_cleanup_expense_origin_unknown:'Die verknüpfte Ausgabe ist eigenständig oder ihre ausschließliche Entstehung aus diesem Beleg ist nicht nachgewiesen.',
             document_cleanup_expense_shared:'Die Ausgabenbuchung hat weitere Belege oder keine eindeutige Verknüpfung.',
