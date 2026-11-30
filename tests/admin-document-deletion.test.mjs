@@ -46,6 +46,7 @@ function find(node,match){
   return match(node)?node:find(node.props?.children,match);
 }
 const byType=type=>node=>node.type===type;
+const submit=mode=>({preventDefault(){},nativeEvent:{submitter:{getAttribute:()=>mode}}});
 const deleteAction=app=>find(find(app.render(),byType(RecordDetails)),
   node=>node.type==='button'&&Array.isArray(node.props.children)&&node.props.children.includes(' Löschen'));
 function open(app){
@@ -65,11 +66,11 @@ test('cancel keeps the document; confirm removes it from stale list and closes i
   assert.equal(app.requests.length,0);
   assert.equal(table().props.rows.length,1);
   deleteAction(app).props.onClick();
-  await find(dialog(),byType('form')).props.onSubmit({preventDefault(){},currentTarget:{}});
+  await find(dialog(),byType('form')).props.onSubmit(submit('document_only'));
   assert.equal(app.requests.length,1);
   assert.equal(app.requests[0].action,'cleanup_document');
   assert.equal(app.requests[0].confirmed,true);
-  assert.deepEqual(Object.keys(app.requests[0]).sort(),['action','confirmed','id']);
+  assert.equal(app.requests[0].mode,'document_only');
   assert.equal(table().props.rows.length,0);
   assert.equal(find(app.render(),byType(RecordDetails)).props.row,null);
   assert.equal(app.refreshes(),1);
@@ -84,19 +85,30 @@ test('viewer has no delete action and a protected document shows the server expl
   open(owner);
   deleteAction(owner).props.onClick();
   const dialog=()=>find(owner.render(),byType('dialog'));
-  await find(dialog(),byType('form')).props.onSubmit({preventDefault(){}});
+  await find(dialog(),byType('form')).props.onSubmit(submit('document_only'));
   assert.equal(find(dialog(),node=>node.props?.role==='alert').props.children,'Geschützter Zahlungsnachweis.');
   assert.equal(find(owner.render(),byType(BusinessTable)).props.rows.length,1);
   assert.equal(owner.refreshes(),0);
 });
 
-test('an expense receipt shows exactly two buttons and no fields',()=>{
+test('an expense receipt shows three actions and no fields',()=>{
   const app=portal(true,[{document_id:'fixture',subject_type:'business_expense'}],{kind:'expense_receipt',currency:'EUR',gross_cents:11900});
   find(app.render(),byType(BusinessTable)).props.rowActions(app.row).props.onClick();
   const dialog=find(app.render(),byType('dialog'));
   assert.equal(dialog.props.className,'portal-document-delete-dialog');
   assert.equal(find(dialog,node=>['input','select','textarea','a'].includes(node.type)),undefined);
   const actions=find(dialog,node=>node.props?.className==='portal-document-delete-actions');
-  assert.equal(JSON.stringify(actions.props.children.map(button=>button.props.children)),JSON.stringify(['Abbrechen','Entfernen']));
-  assert.equal(find(dialog,node=>node.props?.type==='submit').props.disabled,false);
+  assert.equal(JSON.stringify(actions.props.children.map(button=>button.props.children)),
+    JSON.stringify(['Abbrechen','Nur Dokument entfernen','Dokument und fehlerhafte Ausgabe entfernen']));
+  assert.equal(find(dialog,node=>node.props?.value==='correct_expense').props.disabled,false);
+});
+
+test('an archived receipt still offers the explicit Owner correction',async()=>{
+  const app=portal(true,[{document_id:'fixture',subject_type:'business_expense'}],{kind:'expense_receipt',archived_at:'2026-11-30'});
+  find(app.render(),node=>node.type==='select'&&node.props?.value==='active').props.onChange({target:{value:'archive'}});
+  find(app.render(),byType(BusinessTable)).props.rowActions(app.row).props.onClick();
+  const dialog=find(app.render(),byType('dialog'));
+  assert.equal(find(dialog,node=>node.props?.value==='document_only').props.disabled,true);
+  await find(dialog,byType('form')).props.onSubmit(submit('correct_expense'));
+  assert.equal(app.requests[0].mode,'correct_expense');
 });

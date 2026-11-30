@@ -19,6 +19,7 @@ const syntheticCleanupMigration=load('../supabase/migrations/20261126003453_synt
 const ownedCleanupMigration=load('../supabase/migrations/20261129230000_document_cleanup_owned_expense.sql');
 const confirmedCleanupMigration=load('../supabase/migrations/20261130000000_document_cleanup_confirmation.sql');
 const archiveMigration=load('../supabase/migrations/20261130010000_document_archive_and_correction.sql');
+const ownerCorrectionMigration=load('../supabase/migrations/20261130020000_owner_document_expense_correction.sql');
 const url='http://local.invalid/api/admin/documents';
 const actor='10000000-0000-4000-8000-000000000001';
 const expense='10000000-0000-4000-8000-000000000002';
@@ -98,7 +99,7 @@ test('private receipt to historical expenses and effective manual income with is
     create table public.document_owned_expenses(document_id uuid references public.documents);
   `,ownedCleanupMigration.match(/create function public.document_cleanup_retained_v1\([\s\S]*?\n\$\$;/)[0],
   confirmedCleanupMigration.slice(confirmedCleanupMigration.indexOf('create function public.admin_document_cleanup_confirmed_v1'))
-    .replace(/commit;\s*$/,''),archiveMigration).stderr,/ERROR/);
+    .replace(/commit;\s*$/,''),archiveMigration,ownerCorrectionMigration).stderr,/ERROR/);
   assert.deepEqual(read("select to_jsonb(b) from storage.buckets b where id='gloa-finance-documents'").public,false);
   assert.equal(read("select to_jsonb(count(*)) from pg_policy where polname='gloa_finance_documents_server_only' and not polpermissive"),1);
 
@@ -131,10 +132,10 @@ test('private receipt to historical expenses and effective manual income with is
       return {select:()=>({eq:(_key,id)=>({maybeSingle:async()=>query(`select to_jsonb(d) from documents d where id=${literal(id)}::uuid`)})})};
     },
     async rpc(name,args){
-      if(name==='admin_document_cleanup_confirmed_v1'){
+      if(name==='admin_remove_document_only_v1'){
         if(args.step==='finish'&&finishFailure)return {error:{code:'08000'}};
         const values=[args.actor,args.target,args.step,args.operation,args.verified_sha256].map(v=>v==null?'null':literal(v));
-        return query(`select public.admin_document_cleanup_confirmed_v1(${values.join(',')})`);
+        return query(`select public.admin_remove_document_only_v1(${values.join(',')})`);
       }
       if(name==='admin_archive_document_v1'){
         const values=[args.actor,args.target,args.verified_sha256].map(v=>v==null?'null':literal(v));

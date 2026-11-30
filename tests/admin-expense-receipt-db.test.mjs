@@ -313,6 +313,7 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     exec('create unique index test_document_checksum on documents(file_sha256) where id::text like \'%00000000004_%\'');
     exec(sql('20261122011232_accounting_manual_cancellation.sql').match(/create function public.admin_cancel_manual_position_v1\([\s\S]*?\n\$\$;/)[0]);
     exec(sql('20261130010000_document_archive_and_correction.sql'));
+    exec(sql('20261130020000_owner_document_expense_correction.sql'));
     const api={
       from:()=>({select:()=>({eq:(column,value)=>({maybeSingle:async()=>{
         assert.ok(['id','file_sha256'].includes(column));
@@ -324,11 +325,12 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
         remove:async names=>{for(const name of names){files.delete(name);exec(`delete from storage.objects where name=${quote(name)}`);}return {error:null};},
       })},
       rpc:async(name,args)=>{
-        assert.ok(['admin_document_cleanup_confirmed_v1','admin_archive_document_v1'].includes(name));
-        const params=name==='admin_archive_document_v1'?[args.actor,args.target,args.verified_sha256]
+        assert.ok(['admin_remove_document_only_v1','admin_archive_document_v1','admin_correct_document_expense_v1'].includes(name));
+        const params=name==='admin_correct_document_expense_v1'?[args.actor,args.target]
+          :name==='admin_archive_document_v1'?[args.actor,args.target,args.verified_sha256]
           :[args.actor,args.target,args.step,args.operation,args.verified_sha256];
         const result=query(`select public.${name}(${params.map(quote).join(',')})`);
-        if(result.status!==0)return {error:{code:'55000',message:result.stderr.match(/document_cleanup_[a-z_]+/)?.[0]}};
+        if(result.status!==0)return {error:{code:'55000',message:result.stderr.match(/document_(?:cleanup|correction)_[a-z_]+/)?.[0]}};
         return {data:JSON.parse(result.stdout.trim()),error:null};
       },
     };
@@ -343,9 +345,9 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
       if(name.includes('adminPortalRead'))return {};
       return require(name);
     }});
-    const remove=id=>exports.POST(new Request('http://local.invalid/api/admin/documents',{method:'POST',
+    const remove=(id,mode='document_only')=>exports.POST(new Request('http://local.invalid/api/admin/documents',{method:'POST',
       headers:{'content-type':'application/json',origin:'http://local.invalid'},
-      body:JSON.stringify({action:'cleanup_document',id,confirmed:true})}));
+      body:JSON.stringify({action:'cleanup_document',id,confirmed:true,mode})}));
     assert.equal(exec("select has_function_privilege('authenticated','public.admin_archive_document_v1(uuid,uuid,text)','execute')"),'f');
     assert.match(query(`select public.admin_archive_document_v1('${viewer}','${documentCopy}',null)`).stderr,/cleanup_forbidden/);
     assert.deepEqual(await (await remove(documentCopy)).json(),{ok:true,expenseRemoved:false});
@@ -358,13 +360,14 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
         'business_expense','${expenseCopyId}','fixture',gen_random_uuid(),'{"before":"paid","after":"open"}');
       select public.admin_document_cleanup_confirmed_v1('${actor}','${expenseCopy}','start',null,'${expenseHash}');`).stderr,
       /cleanup_payment_review_required/);
-    assert.deepEqual(await (await remove(expenseCopy)).json(),{ok:true,expenseRemoved:true});
-    assert.equal(files.has(objectPath(expenseCopy)),false);
+    assert.deepEqual(await (await remove(expenseCopy)).json(),{ok:true,archived:true,expenseCancelled:false});
+    assert.ok(files.has(objectPath(expenseCopy)));
+    assert.equal(exec(`select public.accounting_is_cancelled_v1('business_expense','${expenseCopyId}')`),'f');
+    assert.deepEqual(await (await remove(expenseCopy,'correct_expense')).json(),{ok:true,archived:true,expenseCancelled:true});
     assert.ok(files.has(objectPath(expenseOriginal)));
-    assert.equal(exec(`select count(*) from document_links where document_id='${expenseCopy}'`),'0');
+    assert.equal(exec(`select count(*) from document_links where document_id='${expenseCopy}'`),'1');
     assert.equal(exec(`select count(*) from business_expenses where id='${retainedExpenseId}'`),'1');
-    assert.equal(exec('select sum(gross_cents) from business_expenses'),'20288');
-    assert.equal(summarizeLedger([],JSON.parse(exec('select json_agg(e) from business_expenses e'))).generalCostCents,20288);
+    assert.equal(exec("select sum(gross_cents) from business_expenses where not public.accounting_is_cancelled_v1('business_expense',id)"),'20288');
     assert.equal(exec('select count(*) from financial_events'),'2');
 
     const correction=fixtureId(44),correctionOriginal=fixtureId(45);
@@ -372,14 +375,14 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     const corrected=exec(expenseFrom(correction,2800,null,'2026-10-04'));
     exec(expenseFrom(correctionOriginal,2800,null,'2026-10-04'));
     exec(`update documents set note='Original file plus unique internal note' where id='${correction}'`);
-    assert.deepEqual(await (await remove(correction)).json(),{ok:true,archived:true,expenseCancelled:true});
+    assert.deepEqual(await (await remove(correction,'correct_expense')).json(),{ok:true,archived:true,expenseCancelled:true});
     assert.ok(files.has(objectPath(correction)));
     assert.ok(files.has(objectPath(correctionOriginal)));
     assert.equal(exec(`select public.accounting_is_cancelled_v1('business_expense','${corrected}')`),'t');
     assert.equal(exec(`select count(*) from document_links where document_id='${correction}'`),'1');
     assert.match(query(`update documents set title='changed' where id='${correction}'`).stderr,/archived_read_only/);
     assert.match(query(`delete from document_links where document_id='${correction}'`).stderr,/archived_read_only/);
-    assert.deepEqual(await (await remove(correction)).json(),{ok:true,archived:true,expenseCancelled:true});
+    assert.deepEqual(await (await remove(correction,'correct_expense')).json(),{ok:true,archived:true,expenseCancelled:true});
     assert.equal(exec(`select count(*) from admin_activity_log where action='document_archived' and entity_id='${correction}'`),'1');
 
     const paid=fixtureId(46),paidOriginal=fixtureId(47),edited=fixtureId(48),editedOriginal=fixtureId(49);
@@ -399,8 +402,56 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     }
     assert.equal(exec(`select count(*) from document_links where document_id='${documentOriginal}' and subject_id='${payment}'`),'1');
     assert.equal(exec('select count(*) from financial_events'),'2');
+    for(const id of [edited,documentOriginal])assert.equal((await remove(id,'correct_expense')).status,409);
     const effectiveExpenses=JSON.parse(exec("select json_agg(e) from business_expenses e where not public.accounting_is_cancelled_v1('business_expense',id)"));
     assert.equal(summarizeLedger([],effectiveExpenses).generalCostCents,35188);
+
+    const vista=fixtureId(50),secondVista=fixtureId(51);
+    exec(`insert into documents(id,kind,title,issued_on,invoice_number,gross_cents,net_cents,tax_cents,currency,payment_status,storage_path,file_sha256) values
+      ('${vista}','expense_receipt','Vistaprint','2026-09-06','0238751401',7782,6539,1243,'EUR','paid','${objectPath(vista)}','${'b'.repeat(64)}'),
+      ('${secondVista}','expense_receipt','Vistaprint zweite Rechnung','2026-09-08','0238805160',3494,2936,558,'EUR','paid','${objectPath(secondVista)}','${'c'.repeat(64)}');
+      insert into storage.objects values ('gloa-finance-documents','${objectPath(vista)}'),('gloa-finance-documents','${objectPath(secondVista)}');`);
+    const mistaken=exec(expenseFrom(vista,7782,1243,'2026-09-06'));
+    const legitimate=exec(expenseFrom(secondVista,3494,558,'2026-09-08'));
+    exec(`update business_expenses set payment_status='paid' where id in ('${mistaken}','${legitimate}')`);
+    exec(`insert into business_expenses(occurred_on,category,description,gross_cents,vat_cents,channel,payment_status,created_by)
+      select case when n<=16 then '2026-09-15'::date else '2026-10-15'::date end,
+        'general','Vistaprint-Abnahme weitere Ausgabe',case when n=16 then 3452 when n=22 then 4328 else 3000 end,
+        case when n=22 then 784 else 400 end,'internal','paid','${actor}' from generate_series(1,22) n;`);
+    const totals=()=>{
+      const rows=JSON.parse(exec(`select json_agg(e) from business_expenses e
+        where (id in ('${mistaken}','${legitimate}') or description='Vistaprint-Abnahme weitere Ausgabe')
+          and not public.accounting_is_cancelled_v1('business_expense',id)`));
+      const overview=summarizeExpenseEvidence([],rows,new Set());
+      const monthly=month=>summarizeExpenseEvidence([],rows.filter(row=>row.occurred_on.startsWith(month)),new Set()).expenses.grossCents;
+      return [overview.expenses.grossCents,overview.paid.grossCents,summarizeLedger([],rows).generalCostCents,
+        overview.expenses.taxCents,monthly('2026-09'),monthly('2026-10'),overview.expenses.count];
+    };
+    assert.deepEqual(await (await remove(vista)).json(),{ok:true,archived:true,expenseCancelled:false});
+    const before=[79056,79056,79056,10985,59728,19328,24];
+    assert.deepEqual(totals(),before);
+    assert.match(query(`select public.admin_correct_document_expense_v1('${viewer}','${vista}')`).stderr,/cleanup_forbidden/);
+    assert.equal(exec("select has_function_privilege('authenticated','public.admin_correct_document_expense_v1(uuid,uuid)','execute')"),'f');
+    exec("insert into finance_sync_periods values ('2026-09-01','closed')");
+    assert.equal((await remove(vista,'correct_expense')).status,409);
+    exec("delete from finance_sync_periods where month='2026-09-01'");
+    exec(`insert into finance_sync_sources values ('${mistaken}')`);
+    assert.equal((await remove(vista,'correct_expense')).status,409);
+    exec(`delete from finance_sync_sources where expense_id='${mistaken}'`);
+    exec(`create function fail_correction_audit() returns trigger language plpgsql as $$
+      begin raise exception 'fixture audit failure'; end; $$;
+      create trigger fail_correction_audit before insert on admin_activity_log for each row
+      when (new.action='document_expense_corrected') execute function fail_correction_audit();`);
+    assert.equal((await remove(vista,'correct_expense')).status,503);
+    assert.deepEqual(totals(),before);
+    exec('drop trigger fail_correction_audit on admin_activity_log');
+    for(let attempt=0;attempt<2;attempt++)
+      assert.deepEqual(await (await remove(vista,'correct_expense')).json(),{ok:true,archived:true,expenseCancelled:true});
+    assert.deepEqual(totals(),[71274,71274,71274,9742,51946,19328,23]);
+    assert.equal(exec(`select gross_cents from business_expenses where id='${legitimate}'`),'3494');
+    assert.equal(exec(`select count(*) from storage.objects where name='${objectPath(vista)}'`),'1');
+    assert.equal(exec(`select count(*) from admin_activity_log where action='manual_position_cancelled' and entity_id='${mistaken}'`),'1');
+    assert.equal(exec(`select metadata->>'previous_payment_status' from admin_activity_log where action='document_expense_corrected' and entity_id='${vista}'`),'paid');
   } finally {
     if(existsSync(path.join(data,'postmaster.pid'))) ok(run('pg_ctl',['-D',data,'-m','fast','-w','stop']));
     const resolved=realpathSync(dir);

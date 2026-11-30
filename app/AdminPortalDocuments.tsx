@@ -92,7 +92,7 @@ export function AdminPortalDocuments(){
   const registeredInvoice=typeof selected?.storage_path==='string'&&selected.storage_path.startsWith('invoice-register/');
   const cleanupPending=Boolean(selected?.cleanup_operation_id);
   const cleanupDocument=docs.find(row=>row.id===cleanupId);
-  const deleteButton=(row:PortalRow)=>data?.canCleanup===true&&!row.archived_at&&
+  const deleteButton=(row:PortalRow)=>data?.canCleanup===true&&(!row.archived_at||expenseDocumentIds.has(row.id))&&
     <button type="button" disabled={busy} onClick={()=>{setCleanupError('');setCleanupId(String(row.id));}}>
       <span aria-hidden="true">🗑︎</span> Löschen
     </button>;
@@ -418,20 +418,22 @@ export function AdminPortalDocuments(){
       aria-labelledby="document-cleanup-title" aria-describedby="document-cleanup-description"
       onCancel={event=>{event.preventDefault();event.stopPropagation();if(!deleting.current)setCleanupId(null);}}>
       <h2 id="document-cleanup-title">Dokument entfernen?</h2>
-      <p id="document-cleanup-description">Löschbare Dokumente werden endgültig gelöscht. Geschützte Belege bleiben mit ihren Verknüpfungen im Archiv. Nachweislich doppelte Ausgaben werden korrigiert. Tatsächliche Zahlungen und eigenständige Ausgaben bleiben erhalten.</p>
+      <p id="document-cleanup-description">„Nur Dokument entfernen“ lässt die Ausgabe bestehen. Mit „Dokument und fehlerhafte Ausgabe entfernen“ bestätigst du als Owner ausdrücklich, dass die zugehörige GLOA-Ausgabe fehlerhaft ist und storniert werden soll. Geschützte Originale bleiben im Archiv.</p>
       {cleanupError&&<p role="alert">{cleanupError}</p>}
       <form onSubmit={async event=>{
         event.preventDefault();
         if(deleting.current)return;
+        const mode=(event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
+        if(mode!=='document_only'&&mode!=='correct_expense')return;
         const id=String(cleanupDocument.id);
         deleting.current=true;setBusy(true);setCleanupError('');
         try{
-          const result=await portalRequest(endpoint,{action:'cleanup_document',id,confirmed:true});
+          const result=await portalRequest(endpoint,{action:'cleanup_document',id,confirmed:true,mode});
           if(result?.ok!==true)throw Error('Löschung konnte nicht bestätigt werden.');
           setRemovedIds(ids=>[...ids,id]);
           setSelectedId(current=>current===id?null:current);
           setCleanupId(null);setNotice(result.archived===true
-            ? result.expenseCancelled===true?'Dokument archiviert und doppelte Ausgabe storniert.':'Dokument archiviert. Bestehende Buchungen und Zahlungen bleiben erhalten.'
+            ? result.expenseCancelled===true?'Dokument im Archiv erhalten und fehlerhafte Ausgabe storniert.':'Dokument archiviert. Bestehende Buchungen und Zahlungen bleiben erhalten.'
             : result.expenseRemoved===true?'Datei, Beleg und daraus erzeugte Ausgabenbuchung wurden gelöscht.':'Dokument wurde gelöscht.');
           refresh();
         }catch(error){
@@ -441,7 +443,8 @@ export function AdminPortalDocuments(){
       }}>
         <div className="portal-document-delete-actions">
           <button type="button" autoFocus disabled={busy} onClick={()=>setCleanupId(null)}>Abbrechen</button>
-          <button type="submit" disabled={busy}>Entfernen</button>
+          <button type="submit" value="document_only" disabled={busy||Boolean(cleanupDocument.archived_at)}>Nur Dokument entfernen</button>
+          <button type="submit" value="correct_expense" disabled={busy||!expenseDocumentIds.has(cleanupDocument.id)}>Dokument und fehlerhafte Ausgabe entfernen</button>
         </div>
       </form>
     </dialog>}

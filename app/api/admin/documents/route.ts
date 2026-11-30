@@ -198,20 +198,37 @@ export async function POST(request:Request) {
     if(action==='cleanup_document'&&!multipart){
       if(!uuid(input.id)||input.confirmed!==true)return json({error:'Löschung ausdrücklich bestätigen.'},400);
       if(write.identity.role!=='owner')return json({error:'Nur der Owner darf Dokumente löschen.'},403);
+      if(input.mode==='correct_expense'){
+        const result=await admin.rpc('admin_correct_document_expense_v1',{actor,target:input.id});
+        if(!result.error&&result.data?.expense_cancelled===true)
+          return json({ok:true,archived:true,expenseCancelled:true});
+        const reasons:Record<string,string>={
+          document_cleanup_pending:'Für diesen Beleg läuft bereits ein Löschvorgang.',
+          document_cleanup_period_protected:'Der Buchungszeitraum ist geschlossen oder bestätigt.',
+          document_correction_protected_evidence:'Ein geschützter Geschäfts- oder Zahlungsnachweis verhindert die Stornierung.',
+          document_correction_independent_expense:'Es ist keine ausschließlich aus diesem Beleg entstandene, unveränderte Ausgabe nachgewiesen.',
+          document_correction_expense_already_cancelled:'Die Ausgabe ist bereits storniert.',
+        };
+        if(result.error?.code==='42501')return json({error:'Nur der Owner darf diese Ausgabe korrigieren.'},403);
+        if(result.error?.code==='P0002')return json({error:'Das Dokument wurde nicht gefunden.'},404);
+        if(result.error&&Object.hasOwn(reasons,result.error.message))return json({error:reasons[result.error.message]},409);
+        return json({error:'Die Finanzkorrektur konnte nicht bestätigt werden.'},503);
+      }
+      if(input.mode!==undefined&&input.mode!=='document_only')return json({error:'Ungültige Aktion.'},400);
       let operation:string|null=null;
       let verifiedHash:string|null=null;
-      const cleanup=(step:string)=>admin.rpc('admin_document_cleanup_confirmed_v1',{
+      const cleanup=(step:string)=>admin.rpc('admin_remove_document_only_v1',{
         actor,target:input.id,step,operation,verified_sha256:verifiedHash,
       });
       const pending=()=>json({error:'Löschung nicht bestätigt. Bitte denselben Beleg erneut auswählen und die Löschung fortsetzen.'},503);
       const archive=async()=>{
-        const result=await admin.rpc('admin_archive_document_v1',{actor,target:input.id,verified_sha256:verifiedHash});
+        const result=await admin.rpc('admin_archive_document_v1',{actor,target:input.id,verified_sha256:null});
         if(result.error?.code==='42501')return json({error:'Nur der Owner darf Dokumente archivieren.'},403);
         if(result.error?.message==='document_cleanup_pending')
           return json({error:'Für diesen Beleg oder seine Dublette läuft bereits eine Löschung.'},409);
         if(result.error||result.data?.archived!==true)
           return json({error:'Die Archivierung konnte nicht bestätigt werden.'},503);
-        return json({ok:true,archived:true,expenseCancelled:result.data.expense_cancelled===true});
+        return json({ok:true,archived:true,expenseCancelled:false});
       };
       try{
         const current=await admin.from('documents').select('id,kind,file_sha256,storage_path,mime_type,byte_size,cleanup_operation_id,archived_at')
@@ -264,6 +281,7 @@ export async function POST(request:Request) {
             return json({error:reasons[started.error.message]??'Dokument ist nicht zur Löschung freigegeben.'},409);
           return pending();
         }
+        if(started.data?.archived===true)return json({ok:true,archived:true,expenseCancelled:false});
         if(started.data?.completed===true)return json({ok:true,expenseRemoved:false});
         const path=started.data?.path;
         if(!uuid(started.data?.operation)||typeof path!=='string'||
