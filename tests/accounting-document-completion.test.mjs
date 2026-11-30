@@ -154,7 +154,8 @@ test('private receipt to historical expenses and effective manual income with is
     if(name.includes('supabaseAdmin'))return {getSupabaseAdmin:()=>db};
     if(name.includes('adminPortalModel'))return {uuid};
     if(name.includes('adminPortalRead'))return {};
-    return require(name);
+    if(name.endsWith('/commercialCostsRead.ts'))return {classifyExpenses:async(_,rows)=>rows};
+    return require(name.replace('../../../../lib/','../lib/'));
   }});
   const post=(data)=>m.exports.POST(new Request(url,{method:'POST',headers:{
     Origin:'http://local.invalid',...(data instanceof FormData?{}:{'Content-Type':'application/json'}),

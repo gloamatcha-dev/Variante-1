@@ -1,0 +1,48 @@
+﻿.commercial-report { --commercial-blue:#1746D1; --commercial-berry:#B31962; --commercial-cream:#F5EBE2; display:grid; gap:1rem; }
+.commercial-report :is(h2,h3,p,figure,dl) { margin:0; }
+.commercial-report-heading { display:flex; justify-content:space-between; align-items:center; gap:1rem; }
+.commercial-report-heading p,.commercial-panel p { margin-top:.4rem; color:#4b505c; font-size:.875rem; }
+.commercial-controls { display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:.65rem; padding:.75rem; background:var(--commercial-cream); }
+.commercial-controls label { display:grid; min-width:0; gap:.3rem; font-size:.8rem; }
+.commercial-controls :is(select,input) { width:100%; min-width:0; }
+.commercial-kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border:1px solid #e6e2de; }
+.commercial-kpis > div { padding:.75rem; border-inline-end:1px solid #e6e2de; border-block-end:1px solid #e6e2de; }
+.commercial-kpis dt { font-size:.8rem; }
+.commercial-report dd { margin:0; font-variant-numeric:tabular-nums; }
+.commercial-kpis dd { margin-top:.35rem; font-size:clamp(.9rem,1.35vw,1.3rem); font-weight:650; }
+.commercial-kpis > div:nth-last-child(-n+2) { border-top:2px solid var(--commercial-blue); }
+.commercial-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.75rem; margin-block:.75rem; }
+.commercial-panel { min-width:0; padding:.8rem; border:1px solid #e6e2de; background:#fff; margin-block:.75rem; }
+.commercial-grid .commercial-panel { margin-block:0; }
+.commercial-panel :is(figcaption,h3) { font-size:1rem; font-weight:650; }
+.commercial-panel .portal-table-wrap { margin-top:.45rem; }
+.commercial-chart-key,.commercial-chart,.commercial-ranking { list-style:none; margin:.6rem 0 0; padding:0; }
+.commercial-chart-key { display:flex; flex-wrap:wrap; gap:.7rem; font-size:.76rem; }
+.commercial-chart-key li::before { content:''; display:inline-block; width:.55rem; height:.55rem; margin-right:.25rem; background:var(--commercial-blue); }
+.commercial-chart-key li[data-series="expenses"]::before { background:var(--commercial-berry); }
+.commercial-chart-scroll { overflow-x:auto; }
+.commercial-chart { display:flex; gap:.6rem; padding-bottom:.25rem; }
+.commercial-chart > li { display:grid; gap:.3rem; min-width:2.9rem; flex:1; text-align:center; font-size:.7rem; white-space:nowrap; }
+.commercial-columns { display:flex; align-items:end; justify-content:center; gap:.2rem; height:7.5rem; border-bottom:1px solid #d6d6d6; }
+.commercial-columns > span { width:clamp(.45rem,1.5vw,1.6rem); background:var(--commercial-blue); }
+.commercial-columns > :is([data-series="expenses"],[data-negative="true"]) { background:var(--commercial-berry); }
+.commercial-columns > [data-empty="true"] { background:#a6a6a6; }
+.commercial-ranking { display:grid; gap:.5rem; font-size:.82rem; }
+.commercial-ranking li { display:grid; grid-template-columns:1fr max-content; column-gap:.5rem; }
+.commercial-track { grid-column:1/-1; height:.35rem; margin-top:.18rem; background:var(--commercial-cream); }
+.commercial-track i { display:block; height:100%; background:var(--commercial-blue); }
+.commercial-tax dl { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.5rem; margin-top:.55rem; }
+.commercial-tax dt { font-size:.8rem; }
+@media(max-width:850px) { .commercial-grid { grid-template-columns:1fr; } .commercial-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+.commercial-tax-coverage { font-size:.75rem; color:#4b505c; }
+.commercial-columns[data-signed="true"] { position:relative; border-bottom:0; }
+.commercial-columns[data-signed="true"]::before { content:''; position:absolute; inset:50% 0 auto; border-top:1px solid #d6d6d6; }
+.commercial-columns[data-signed="true"] > span { position:absolute; bottom:50%; }
+.commercial-columns[data-signed="true"] > [data-negative="true"] { top:50%; bottom:auto; }
+
+.commercial-chart[data-wide="false"] { gap:.25rem; }
+.commercial-chart[data-wide="false"] > li { min-width:0; }
+.commercial-chart[data-wide="false"] > li > span { overflow:hidden; text-overflow:ellipsis; }
+.commercial-chart[data-wide="false"] .commercial-columns > span { width:min(42%,1.6rem); }
+.commercial-more { margin-top:.65rem; font-size:.8rem; }

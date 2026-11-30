@@ -1,8 +1,8 @@
 ﻿"use client";
 
+import {BUSINESS_AREAS,COST_CATEGORIES,accountingCategory,areaLabel,categoryLabel,type BusinessArea,type CostCategory} from '../lib/commercialCosts.ts';
 import { useRef, useState, type FormEvent } from 'react';
 import { date, text, type PortalRow } from '../lib/adminPortalModel.ts';
-import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_LABEL, type ExpenseCategory } from '../lib/financeSummary';
 import { documentAmount, documentPaymentLabel } from './AdminDocumentFacts';
 import { ExpenseOrderSearch } from './AdminPortalExpenseOrder';
 import { portalRequest, ReadState, usePortalRead } from './AdminPortalShared';
@@ -62,7 +62,8 @@ export function AdminExpenseReceiptAssignment({onAssigned}: {onAssigned: () => v
 function ReceiptAssignmentForm({receipt,onAssigned}: {receipt: PortalRow;onAssigned:()=>void}) {
   const {data,error,refresh}=usePortalRead(endpoint,{action:'expense_receipt_targets',id:receipt.id});
   const [target,setTarget]=useState('');
-  const [category,setCategory]=useState<ExpenseCategory>('general');
+  const [category,setCategory]=useState<CostCategory>('general');
+  const [area,setArea]=useState<BusinessArea>('internal');
   const [orderId,setOrderId]=useState('');
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState('');
@@ -75,12 +76,12 @@ function ReceiptAssignmentForm({receipt,onAssigned}: {receipt: PortalRow;onAssig
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const confirmed=new FormData(event.currentTarget).get('confirmed')==='on';
-    if(submitting.current||!confirmed||!target||(create&&category!=='general'&&!orderId))return;
+    if(submitting.current||!confirmed||!target)return;
     submitting.current=true;setBusy(true);setProblem('');
     try {
       await portalRequest(endpoint,{action:'assign_expense_receipt',id:receipt.id,confirmed,
         expected:{gross:receipt.gross_cents,tax:receipt.tax_cents??null,date:receipt.issued_on??null},
-        ...(create ? {category,orderId:category==='general'?null:orderId} : {expenseId:target}),
+        ...(create ? {category:accountingCategory(category,Boolean(orderId)),costCategory:category,businessArea:area,orderId:orderId||null} : {expenseId:target}),
       });
       onAssigned();
     } catch (failure) {
@@ -95,23 +96,25 @@ function ReceiptAssignmentForm({receipt,onAssigned}: {receipt: PortalRow;onAssig
       <label>Ausgabenposition<select value={target} disabled={busy} onChange={event=>setTarget(event.target.value)} required>
         <option value="">Bitte wählen</option>
         {existing.map(row=><option key={String(row.id)} value={String(row.id)}>
-          {date(row.occurred_on)} · {text(row.description)} · {EXPENSE_CATEGORY_LABEL[row.category as ExpenseCategory]} · {documentPaymentLabel(row.payment_status)}
+          {date(row.occurred_on)} · {text(row.description)} · {categoryLabel(row.cost_category,row.category)} · {areaLabel(row.business_area,row.channel)} · {documentPaymentLabel(row.payment_status)}
         </option>)}
         <option value="new" disabled={!receipt.issued_on}>Neue Ausgabe aus Beleg erfassen</option>
       </select></label>
       {!receipt.issued_on&&<p>Für eine neue Ausgabe zuerst das Belegdatum unter Dokumente ergänzen.</p>}
       {create && <>
-        <label>Kostenkategorie<select value={category} disabled={busy} onChange={event=>setCategory(event.target.value as ExpenseCategory)}>
-          {EXPENSE_CATEGORIES.filter(value=>value!=='payment_fee').map(value=>
-            <option key={value} value={value}>{EXPENSE_CATEGORY_LABEL[value]}</option>)}
+        <label>Geschäftsbereich<select value={area} disabled={busy} onChange={event=>setArea(event.target.value as BusinessArea)}>
+          {Object.entries(BUSINESS_AREAS).map(([key,title])=><option key={key} value={key}>{title}</option>)}
         </select></label>
-        {category!=='general' && <ExpenseOrderSearch value={orderId} onChange={setOrderId}/>}
+        <label>Kostenkategorie<select value={category} disabled={busy} onChange={event=>setCategory(event.target.value as CostCategory)}>
+          {Object.entries(COST_CATEGORIES).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+        </select></label>
+        <details open={Boolean(orderId)}><summary>Bestellung zuordnen</summary><ExpenseOrderSearch value={orderId} onChange={setOrderId}/></details>
         <p>Die neue Ausgabe wird mit „Offen“ erfasst. Prüfe den eigenen Zahlungsnachweis und ändere den Status separat über „Ändern“.</p>
       </>}
       {!create && target && <p>Kostenkategorie und Zahlungsstatus der bestehenden Ausgabe bleiben erhalten.</p>}
       {target && <label key={target}><input type="checkbox" name="confirmed" required disabled={busy}/> Ich bestätige die Belegzuordnung.</label>}
       {problem && <p role="alert">{problem}</p>}
-      <button type="submit" disabled={busy||!target||(create&&category!=='general'&&!orderId)}>Zuordnung speichern</button>
+      <button type="submit" disabled={busy||!target}>Zuordnung speichern</button>
     </form>
   </ReadState>;
 }

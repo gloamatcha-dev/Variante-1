@@ -1,3 +1,5 @@
+import {accountingCategory,accountingChannel,isBusinessArea,isCostCategory} from '../../../../lib/commercialCosts.ts';
+import {classifyExpenses} from '../../../../lib/commercialCostsRead.ts';
 import { readPortalPages } from "../../../../lib/adminPortalRead.ts";
 import { getSupabaseAdmin } from "../../../../lib/supabaseAdmin";
 import { requireAdminIdentity } from "../../../../lib/adminActionRoute.ts";
@@ -412,10 +414,14 @@ export async function POST(request: Request): Promise<Response> {
       holds; the screen never needs it, and the activity screen already
       answers that question properly.
     */
+    const classified=await classifyExpenses(admin,expenseRecords).catch(()=>null);
+    if(!classified)return json({error:'Kostenstruktur nicht verfügbar.'},503);
     return json({
       ok: true,
       summary,
-      expenses: expenseRecords.map(e => ({
+      expenses: expenseRecords.map((e,index) => ({
+        businessArea:classified[index].business_area,
+        costCategory:classified[index].cost_category,
         id: e.id,
         cancelled:cancelledIds.has(e.id),
         cancelledAt:cancelledDates.get(e.id)??null,
@@ -461,10 +467,16 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   if (action === "record_expense" || action === "update_expense") {
-    const input = readExpenseInput(body);
-    if (!input.ok) return json({ error: input.reason } as ErrorResponse, 400);
-
     const isUpdate = action === "update_expense";
+    const classified=body.businessArea!==undefined||body.costCategory!==undefined;
+    const {businessArea,costCategory}=body;
+    if(classified&&(!isBusinessArea(businessArea)||!isCostCategory(costCategory)))
+      return json({error:'Geschäftsbereich und Kostenkategorie prüfen.'},400);
+    const input=readExpenseInput(classified&&isBusinessArea(businessArea)&&isCostCategory(costCategory)
+      ? {...body,category:isUpdate?body.category:accountingCategory(costCategory,Boolean(body.orderId)),
+        channel:isUpdate?body.channel:accountingChannel(businessArea)}
+      : body);
+    if (!input.ok) return json({ error: input.reason } as ErrorResponse, 400);
     if (!isUpdate && input.category === "payment_fee") return json({error:"Zahlungsgebühren werden automatisch über den Zahlungsanbieter erfasst."},400);
     if (isUpdate && input.category === 'payment_fee') {
       const existing=await admin.from('business_expenses').select('category').eq('id',String(body.expenseId)).single();
@@ -523,7 +535,11 @@ export async function POST(request: Request): Promise<Response> {
           p_operation_id: operationId,
         };
 
-    const { data, error } = hasUgcAssociation
+    const { data, error } = classified
+      ? await admin.rpc('admin_save_classified_expense_v1',{p_actor:gate.session.userId,p:{
+        ...args,businessArea,costCategory,...(hasUgcAssociation?{p_ugc_assignment_id:body.ugcAssignmentId}:{}),
+      }})
+      : hasUgcAssociation
       ? await admin.rpc('admin_save_ugc_business_expense', {...args,p_expense_id:expenseId,p_ugc_assignment_id:body.ugcAssignmentId})
       : await admin.rpc(isUpdate ? "admin_update_business_expense" : "admin_record_business_expense",args);
 

@@ -158,12 +158,12 @@ test('inline editing follows the selected row, filters compose, paging shows ten
   search('expense 1');
   assert.equal(rows(render()).length,1);
   assert.equal(status(rows(render())[0]),finance.EXPENSE_PAYMENT_STATUS_LABEL.paid);
-  labelSelect('Kanal').props.onChange({target:{value:'b2b'}});
+  labelSelect('Geschäftsbereich').props.onChange({target:{value:'b2b'}});
   assert.match(find(table(render()),node=>node.props.className==='ops-empty').props.children,/Keine Position/);
   fixtures.push({...fixtures[0],id:id(50),description:'Stornierter Referenzbeleg',paymentStatus:'paid',
     cancelled:true,cancelledAt:'2026-11-30T12:00:00Z'});
   button(render(),'Neu laden').props.onClick();await settle();
-  labelSelect('Kanal').props.onChange({target:{value:'all'}});
+  labelSelect('Geschäftsbereich').props.onChange({target:{value:'all'}});
   labelSelect('Zahlungsstatus').props.onChange({target:{value:'all'}});
   search('stornierter');
   assert.match(find(table(render()),node=>node.props.className==='ops-empty').props.children,/Keine Position/);

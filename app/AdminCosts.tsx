@@ -1,4 +1,6 @@
 "use client";
+import {csvCell} from '../lib/adminPortalModel.ts';
+import {BUSINESS_AREAS,COST_CATEGORIES,accountingCategory,accountingChannel,areaLabel,businessArea,categoryLabel,costCategory,type BusinessArea,type CostCategory} from '../lib/commercialCosts.ts';
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { AdminExpenseReceiptAssignment } from './AdminExpenseReceiptAssignment';
 import {ExpenseOrderSearch,MissingExpenseOrders} from "./AdminPortalExpenseOrder";
@@ -6,7 +8,6 @@ import { formatCents } from "../lib/adminOrdersQuery";
 import { formatDocumentAmountInput, parseDocumentAmountInput } from "../lib/documentAmountInput";
 import {
   DIRECT_EXPENSE_CATEGORIES,
-  EXPENSE_CATEGORIES,
   EXPENSE_CATEGORY_LABEL,
   EXPENSE_CHANNELS,
   EXPENSE_CHANNEL_LABEL,
@@ -92,6 +93,8 @@ type ExpenseRow = {
   id: string;
   occurredOn: string;
   category: ExpenseCategory;
+  businessArea?:BusinessArea;
+  costCategory?:CostCategory;
   orderId: string | null;
   description: string;
   grossCents: number;
@@ -136,12 +139,13 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
   const [loadError, setLoadError] = useState("");
 
   // ── the ledger filters ──
-  const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialFilter==='open'?'open':'all');
   const [expenseScope,setExpenseScope]=useState<'active'|'cancelled'|'all'>('active');
 
   // ── the form ──
-  const [analysisCategory,setAnalysisCategory]=useState<ExpenseCategory|'all'>('all');
+  const [areaFilter,setAreaFilter]=useState('all');
+  const [costFilter,setCostFilter]=useState('all');
+  const [analysisCategory,setAnalysisCategory]=useState<CostCategory|'all'>('all');
   const [search,setSearch]=useState('');
   const [page,setPage]=useState(1);
   const [checked,setChecked]=useState<string[]>([]);
@@ -152,11 +156,11 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ExpenseRow | null>(null);
   const [fDate, setFDate] = useState(todayInBerlin());
-  const [fCategory, setFCategory] = useState<ExpenseCategory>("general");
+  const [fCostCategory,setFCostCategory]=useState<CostCategory|''>('general');
+  const [fArea,setFArea]=useState<BusinessArea|''>('internal');
   const [fGross, setFGross] = useState("");
   const [fVatKnown, setFVatKnown] = useState(false);
   const [fVat, setFVat] = useState("");
-  const [fChannel, setFChannel] = useState<ExpenseChannel>("internal");
   const [fStatus, setFStatus] = useState<ExpensePaymentStatus>("paid");
   const [fDescription, setFDescription] = useState("");
   const [fOrderId, setFOrderId] = useState("");
@@ -249,11 +253,11 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
     submitOpRef.current = "";
     setEditing(null);
     setFDate(todayInBerlin());
-    setFCategory("general");
+    setFCostCategory('general');
+    setFArea('internal');
     setFGross("");
     setFVatKnown(false);
     setFVat("");
-    setFChannel("internal");
     setFStatus("paid");
     setFDescription("");
     setFOrderId("");
@@ -268,11 +272,11 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
     setChecked(ids=>ids.filter(id=>id!==row.id));
     setEditing(row);
     setFDate(row.occurredOn);
-    setFCategory(row.category);
+    setFCostCategory(costCategory(row.costCategory,row.category)??'');
+    setFArea(businessArea(row.businessArea,row.channel)??'');
     setFGross(row.currency==='EUR'?formatDocumentAmountInput(row.grossCents):String(row.grossCents));
     setFVatKnown(row.vatCents !== null);
     setFVat(row.vatCents === null ? "" : String(row.vatCents));
-    setFChannel(row.channel);
     setFStatus(row.paymentStatus);
     setFDescription(row.description);
     setFOrderId(row.orderId ?? "");
@@ -284,6 +288,12 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
 
   const grossInEuro=!editing||editing.currency==='EUR';
   const submit = async () => {
+    const classificationChanged=!editing||fArea!==(businessArea(editing.businessArea,editing.channel)??'')||
+      fCostCategory!==(costCategory(editing.costCategory,editing.category)??'');
+    if(classificationChanged&&(!fArea||!fCostCategory)){
+      setFormError('Bitte Geschäftsbereich und Kostenkategorie auswählen.');
+      return;
+    }
     const grossCents = grossInEuro?parseDocumentAmountInput(fGross):Number(fGross);
     if (grossCents===null || !Number.isSafeInteger(grossCents) || grossCents <= 0) {
       setFormError(grossInEuro?"Bitte gib einen positiven Eurobetrag mit bis zu zwei Nachkommastellen ein.":"Bitte gib den Bruttobetrag in ganzen Währungsuntereinheiten an.");
@@ -323,7 +333,8 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
           action: editing ? "update_expense" : "record_expense",
           expenseId: editing?.id,
           occurredOn: fDate,
-          category: fCategory,
+          category: editing?.category??accountingCategory(fCostCategory||'general',Boolean(fOrderId)),
+          ...(classificationChanged?{businessArea:fArea,costCategory:fCostCategory}:{}),
           grossCents,
           vatCents,
           /*
@@ -332,10 +343,10 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
             the route validates the shape of every field, and a general
             expense genuinely needs it.
           */
-          channel: fCategory === "general" ? fChannel : "b2c",
+          channel: editing?.channel??accountingChannel(fArea||'internal'),
           paymentStatus: fStatus,
           description: fDescription,
-          orderId: fCategory === "general" ? null : fOrderId,
+          orderId: fOrderId||null,
           vendor: fVendor,
           note: fNote,
           operationId: submitOpRef.current,
@@ -403,11 +414,21 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
   const scopedExpenses=expenses.filter(row=>expenseScope==='all'||Boolean(row.cancelled)===(expenseScope==='cancelled'));
   const matchesExpense = (e:ExpenseRow) => {
     const searchable=[e.description,e.vendor,...(e.receiptLabels??[])].join(' ').toLocaleLowerCase('de-DE');
-    return (channelFilter === "all" || e.channel === channelFilter)
+    return (areaFilter==='all'||businessArea(e.businessArea,e.channel)===areaFilter)
+      && (costFilter==='all'||costCategory(e.costCategory,e.category)===costFilter)
       && (statusFilter === "all" || !e.cancelled&&e.paymentStatus === statusFilter)
       && terms.every(term=>searchable.includes(term));
   };
   const visible=scopedExpenses.filter(matchesExpense);
+  function exportExpenses(){
+    const headers=['Datum','Beschreibung','Lieferant','Geschäftsbereich','Kostenkategorie','Währung','Brutto (Untereinheiten)','Steuer (Untereinheiten)','Status'];
+    const rows=visible.map(row=>[row.occurredOn,row.description,row.vendor,areaLabel(row.businessArea,row.channel),
+      categoryLabel(row.costCategory,row.category),row.currency,row.grossCents,row.vatCents,
+      row.cancelled?'Storniert':EXPENSE_PAYMENT_STATUS_LABEL[row.paymentStatus]]);
+    const csv='\uFEFF'+[headers,...rows].map(row=>row.map(csvCell).join(';')).join('\r\n');
+    const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+    const link=document.createElement('a');link.href=url;link.download='gloa-ausgaben.csv';link.click();URL.revokeObjectURL(url);
+  }
   const activeOverview=expenses.filter(row=>!row.cancelled&&matchesExpense(row));
   const pageCount=Math.max(1,Math.ceil(visible.length/10));
   const currentPage=Math.min(page,pageCount);
@@ -479,15 +500,10 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
           <div className="ops-filter-row">
             <label>Datum<input type="date" value={fDate}
               onChange={e => setFDate(e.target.value)} /></label>
-            <label>
-              Kategorie
-              <select value={fCategory}
-                onChange={e => setFCategory(e.target.value as ExpenseCategory)}>
-                {EXPENSE_CATEGORIES.filter(c => editing?.category === 'payment_fee' || c !== "payment_fee").map(c => (
-                  <option key={c} value={c}>{EXPENSE_CATEGORY_LABEL[c]}</option>
-                ))}
-              </select>
-            </label>
+            <label>Kostenkategorie<select value={fCostCategory} onChange={e=>setFCostCategory(e.target.value as CostCategory)}>
+              {fCostCategory===''&&<option value="">Nicht zugeordnet</option>}
+              {Object.entries(COST_CATEGORIES).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+            </select></label>
             <label>{grossInEuro?'Bruttobetrag in Euro':'Bruttobetrag in Währungsuntereinheiten'}<input value={fGross} inputMode={grossInEuro?'decimal':'numeric'}
               onChange={e => setFGross(e.target.value)} /></label>
           </div>
@@ -519,34 +535,11 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
             </label>
           </div>
           <div className="ops-filter-row">
-            {/*
-              THE CHANNEL IS ONLY ASKED FOR A GENERAL EXPENSE. For a direct
-              cost the writer derives it from the order, so offering a
-              dropdown would be offering a choice that gets discarded.
-            */}
-            {fCategory === "general" ? (
-              <label>
-                Kanal
-                <select value={fChannel}
-                  onChange={e => setFChannel(e.target.value as ExpenseChannel)}>
-                  {EXPENSE_CHANNELS.map(ch => (
-                    <option key={ch} value={ch}>{EXPENSE_CHANNEL_LABEL[ch]}</option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <span className="ops-note ops-costs-derived">
-                Kanal wird aus der Bestellung bestimmt (B2C oder B2B).
-              </span>
-            )}
-            {/*
-              THE ORDER FIELD APPEARS ONLY FOR A DIRECT COST, because
-              migration 071's CHECK refuses a general expense that carries
-              one.
-            */}
-            {fCategory !== "general" && (
-              <ExpenseOrderSearch value={fOrderId} onChange={setFOrderId}/>
-            )}
+            <label>Geschäftsbereich<select value={fArea} onChange={e=>setFArea(e.target.value as BusinessArea)}>
+              {fArea===''&&<option value="">Nicht zugeordnet</option>}
+              {Object.entries(BUSINESS_AREAS).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+            </select></label>
+            {(!editing||editing.orderId)&&<details open={Boolean(fOrderId)}><summary>Bestellung zuordnen</summary><ExpenseOrderSearch value={fOrderId} onChange={setFOrderId}/></details>}
             <label>Lieferant<input value={fVendor} maxLength={160}
               onChange={e => setFVendor(e.target.value)} /></label>
           </div>
@@ -697,11 +690,11 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
       </table>
 
       {/* ── KANÄLE ── */}
-      {initialFilter==='missing'&&<MissingExpenseOrders onSelect={id=>{resetForm();setFCategory('matcha_cogs');setFOrderId(id);setFormOpen(true);}}/>}
+      {initialFilter==='missing'&&<MissingExpenseOrders onSelect={id=>{resetForm();setFCostCategory('matcha_cogs');setFOrderId(id);setFormOpen(true);}}/>}
       <table className="ops-table ops-costs-channels">
         <caption className="ops-count-label">Kosten nach Kanal (brutto)</caption>
         <thead>
-          <tr><th>Kanal</th><th>Direkt</th><th>Allgemein</th><th>Summe</th></tr>
+          <tr><th>Geschäftsbereich</th><th>Direkt</th><th>Allgemein</th><th>Summe</th></tr>
         </thead>
         <tbody>
           {EXPENSE_CHANNELS.map(ch => (
@@ -790,16 +783,12 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
         <label>Rechnung, Beschreibung oder Lieferant suchen
           <input type="search" value={search} onChange={event=>{resetListControls();setSearch(event.target.value);}} disabled={saving}/>
         </label>
-        <label>
-          Kanal
-          <select value={channelFilter}
-            disabled={saving} onChange={e => {resetListControls();setChannelFilter(e.target.value as ChannelFilter);}}>
-            <option value="all">Alle Kanäle</option>
-            {EXPENSE_CHANNELS.map(ch => (
-              <option key={ch} value={ch}>{EXPENSE_CHANNEL_LABEL[ch]}</option>
-            ))}
-          </select>
-        </label>
+        <label>Geschäftsbereich<select value={areaFilter} onChange={event=>{resetListControls();setAreaFilter(event.target.value);}}>
+          <option value="all">Alle Bereiche</option>{Object.entries(BUSINESS_AREAS).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+        </select></label>
+        <label>Kostenkategorie<select value={costFilter} onChange={event=>{resetListControls();setCostFilter(event.target.value);}}>
+          <option value="all">Alle Kategorien</option>{Object.entries(COST_CATEGORIES).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+        </select></label>
         <label>
           Zahlungsstatus
           <select value={statusFilter}
@@ -810,6 +799,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
             ))}
           </select>
         </label>
+        <button type="button" className="ops-refresh" onClick={exportExpenses}>CSV exportieren</button>
         <span className="ops-refresh-at">
           {visible.length} gefiltert · {scopedExpenses.length} insgesamt
         </span>
@@ -831,7 +821,7 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
         <caption className="ops-count-label">Erfasste Kosten im Zeitraum</caption>
         <thead>
           <tr>
-            <th>Auswahl</th><th>Datum</th><th>Kategorie</th><th>Kanal</th><th>Beschreibung</th>
+            <th>Auswahl</th><th>Datum</th><th>Kostenkategorie</th><th>Geschäftsbereich</th><th>Beschreibung</th>
             <th>Bestellung</th><th>Brutto</th><th>Vorsteuer</th><th>Netto</th>
             <th>Status</th><th></th>
           </tr>
@@ -852,12 +842,12 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
                   checked={selectedIds.includes(row.id)} disabled={saving||!currentPeriodReady||!eligible(row)||(!selectedIds.includes(row.id)&&selectedIds.length>=50)}
                   onChange={event=>{const select=event.target.checked;setChecked(ids=>select?[...ids,row.id]:ids.filter(id=>id!==row.id));}}/>}</td>
                 <td data-label="Datum">{fmtDate(row.occurredOn)}</td>
-                <td data-label="Kategorie">{EXPENSE_CATEGORY_LABEL[row.category] ?? row.category}</td>
+                <td data-label="Kategorie">{categoryLabel(row.costCategory,row.category)}</td>
                 {/*
                   THE STORED CHANNEL, which for a direct cost is the one
                   the server derived - not anything this screen chose.
                 */}
-                <td data-label="Kanal">{EXPENSE_CHANNEL_LABEL[row.channel] ?? row.channel}</td>
+                <td data-label="Geschäftsbereich">{areaLabel(row.businessArea,row.channel)}</td>
                 <td data-label="Beschreibung">
                   {row.description}
                   {row.vendor && <span className="ops-costs-vendor"> · {row.vendor}</span>}
@@ -917,9 +907,9 @@ export function AdminCosts({ onSessionLost, expensesOnly=false, initialFilter=""
 }
 
 function ExpenseCostOverview({rows,incomplete,category,onCategoryChange}:{
-  rows:ExpenseRow[];incomplete:boolean;category:ExpenseCategory|'all';onCategoryChange:(value:ExpenseCategory|'all')=>void;
+  rows:ExpenseRow[];incomplete:boolean;category:CostCategory|'all';onCategoryChange:(value:CostCategory|'all')=>void;
 }){
-  const filtered=rows.filter(row=>!row.cancelled&&(category==='all'||row.category===category));
+  const filtered=rows.filter(row=>!row.cancelled&&(category==='all'||costCategory(row.costCategory,row.category)===category));
   const general=filtered.filter(row=>row.category==='general');
   const direct=filtered.filter(row=>row.category!=='general'&&row.category!=='payment_fee');
   const paymentFees=filtered.filter(row=>row.category==='payment_fee');
@@ -928,7 +918,8 @@ function ExpenseCostOverview({rows,incomplete,category,onCategoryChange}:{
   const open=filtered.filter(row=>row.paymentStatus==='open');
   const gross=(entries:ExpenseRow[])=>entries.reduce((sum,row)=>sum+row.grossCents,0);
   const show=(entries:ExpenseRow[])=>entries.length?formatCents(gross(entries)):'Keine Positionen';
-  const categories=EXPENSE_CATEGORIES.map(key=>[EXPENSE_CATEGORY_LABEL[key],filtered.filter(row=>row.category===key)] as const);
+  const categories=[...new Set(filtered.map(row=>categoryLabel(row.costCategory,row.category)))].map(title=>
+    [title,filtered.filter(row=>categoryLabel(row.costCategory,row.category)===title)] as const);
   const byMonth=new Map<string,ExpenseRow[]>();
   for(const row of filtered){
     const month=row.occurredOn.slice(0,7);
@@ -950,9 +941,9 @@ function ExpenseCostOverview({rows,incomplete,category,onCategoryChange}:{
       <h3>Kostenübersicht</h3>
       <a href="#finance-expense-list">Zur Ausgabenliste</a>
       <label>Kategorie in der Kostenübersicht
-        <select value={category} onChange={event=>onCategoryChange(event.target.value as ExpenseCategory|'all')}>
+        <select value={category} onChange={event=>onCategoryChange(event.target.value as CostCategory|'all')}>
           <option value="all">Alle Kategorien</option>
-          {EXPENSE_CATEGORIES.map(key=><option key={key} value={key}>{EXPENSE_CATEGORY_LABEL[key]}</option>)}
+          {Object.entries(COST_CATEGORIES).map(([key,title])=><option key={key} value={key}>{title}</option>)}
         </select>
       </label>
     </div>

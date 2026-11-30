@@ -391,7 +391,8 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
         if(!browserListIds.length)return JSON.parse(exec(`select coalesce(json_agg(t),'[]') from ${table} t`));
         return JSON.parse(exec(`select coalesce(json_agg(t),'[]') from ${table} t where ${idField} in (${browserListIds.map(quote).join(',')})`));
       }};
-      return require(name);
+      if(name.endsWith('/commercialCostsRead.ts'))return {classifyExpenses:async(_,rows)=>rows};
+    return require(name.replace('../../../../lib/','../lib/'));
     }});
     const remove=(id,mode='document_only')=>exports.POST(new Request('http://local.invalid/api/admin/documents',{method:'POST',
       headers:{'content-type':'application/json',origin:'http://local.invalid'},

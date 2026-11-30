@@ -1023,9 +1023,9 @@ test("8b: an amount must be a positive integer, and is bounded", () => {
 test("8c: the route refuses the two combinations the CHECK refuses", () => {
   assert.match(ROUTE, /body\.category === "general" && orderId/);
   assert.match(ROUTE, /body\.category !== "general" && !orderId/);
-  // And the UI never offers them: the order field appears only for a
-  // direct cost.
-  assert.match(UI, /\{fCategory !== "general" && \(/);
+  // The commercial category and optional order derive a valid accounting category.
+  assert.ok(ROUTE.includes('accountingCategory(costCategory,Boolean(body.orderId))'));
+  assert.ok(UI.includes('orderId: fOrderId||null'));
 });
 
 test("8d: it reaches no payment provider and sends no mail", () => {
@@ -1187,7 +1187,7 @@ test("9b: it offers a period filter and a cost breakdown", () => {
 });
 
 test("9b2: the ledger shows gross, VAT, net and status - and never a fake zero", () => {
-  for (const header of ["Brutto", "Vorsteuer", "Netto", "Status", "Kanal"]) {
+  for (const header of ["Brutto", "Vorsteuer", "Netto", "Status", "Geschäftsbereich", "Kostenkategorie"]) {
     assert.ok(UI.includes(`<th>${header}</th>`), `the ledger has no ${header} column`);
   }
   // An unknown VAT is words in BOTH places it can appear.
@@ -1196,10 +1196,8 @@ test("9b2: the ledger shows gross, VAT, net and status - and never a fake zero",
   // Net comes from the shared leaf, which returns null rather than guessing.
   assert.match(UI, /const net = expenseNetCents\(row\);/);
   assert.match(UI, /net === null/);
-  // The channel shown is the STORED one, not anything the form chose.
-  assert.match(UI, /EXPENSE_CHANNEL_LABEL\[row\.channel\]/);
-  // For a direct cost the form offers no channel at all.
-  assert.match(UI, /Kanal wird aus der Bestellung bestimmt/);
+  assert.ok(UI.includes('areaLabel(row.businessArea,row.channel)'));
+  assert.ok(UI.includes('categoryLabel(row.costCategory,row.category)'));
 });
 
 test("9c: the ledger offers create, change and remove, and says it is audited", () => {

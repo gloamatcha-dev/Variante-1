@@ -15,7 +15,7 @@ function load(name,imports,globals={}) {
   const exports={};
   const source=readFileSync(new URL('../'+name,import.meta.url),'utf8');
   const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
-  vm.runInNewContext(compiled,{exports,require:key=>imports[key]??require(key),Request,Response,URL,Buffer,File,...globals});
+  vm.runInNewContext(compiled,{exports,require:key=>imports[key]??(key.endsWith('/commercialCostsRead.ts')?{classifyExpenses:async(_,rows)=>rows}:require(key.replace('../../../../lib/','../lib/'))),Request,Response,URL,Buffer,File,...globals});
   return exports;
 }
 function find(node,match) {

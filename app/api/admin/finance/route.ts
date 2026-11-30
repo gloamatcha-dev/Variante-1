@@ -1,3 +1,6 @@
+import {readCommercialAnalysis} from '../../../../lib/commercialAnalysisRead.ts';
+import {classifyExpenses} from '../../../../lib/commercialCostsRead.ts';
+import {clampCommercialPeriod,commercialComparison,commercialEventMatches,commercialExpenseMatches,commercialMetrics} from '../../../../lib/commercialAnalysis.ts';
 import { portalPeriod } from "../../../../lib/adminPortalFinance.ts";
 import { readExpenseEvidence, readFinanceHistoryRange } from "../../../../lib/adminFinanceOverview.ts";
 import { readFinanceSummary } from "../../../../lib/adminPortalFinanceRead.ts";
@@ -133,6 +136,22 @@ export async function POST(request: Request): Promise<Response> {
       if(result.error||!result.data)return json({error:'Syncdetails vorübergehend nicht verfügbar.'},503);
       return json({ok:true,...result.data},200);
     }
+    if(action==='commercial_analysis'||action==='commercial_export'){
+      let comparison;
+      try{comparison=action==='commercial_analysis'?commercialComparison(raw,period):null;}catch{return json({error:'Bitte einen gültigen Vergleichszeitraum wählen.'},400);}
+      const currentPeriod=clampCommercialPeriod(period);
+      const comparisonPeriod=comparison?clampCommercialPeriod(comparison):null;
+      if([currentPeriod,comparisonPeriod].some(range=>range&&
+          (Date.parse(range.to)-Date.parse(range.from))>3660*86400000))
+        return json({error:'Bitte einen Zeitraum mit höchstens zehn Jahren wählen.'},400);
+      const load=(range:typeof period)=>range.from<range.to?readCommercialAnalysis(admin,range,raw,scope):
+        {period:range,metrics:commercialMetrics([],[]),months:[],categories:[],areas:[],segments:[],otherCurrencies:false,events:[],expenses:[]};
+      const current=await load(currentPeriod);
+      if(action==='commercial_export')return json({ok:true,period:current.period,events:current.events.map(row=>({...row,historical_shop_test:historicalShopTestLabel(row)})),expenses:current.expenses},200);
+      const previous=comparisonPeriod?await load(comparisonPeriod):null;
+      const {events:_events,expenses:_expenses,...report}=current;
+      return json({ok:true,...report,comparison:previous?{period:previous.period,metrics:previous.metrics}:null},200);
+    }
     if (action === "summary" || (action === "export"&&!journalExport) || action === "missing_costs") {
       const {basis,events,summary,historicalTestCoverage,missingFulfilments:missing,historicTestCostGaps}=await readFinanceSummary(admin,period,scope);
       const {expenses}=basis;
@@ -158,7 +177,7 @@ export async function POST(request: Request): Promise<Response> {
       };
       const search=typeof raw.search==='string'?raw.search.trim().slice(0,160).toLocaleLowerCase('de-DE'):'';
       const matching=(await readPortalPages(admin,'financial_events',filter,'id',columns))
-        .filter(row=>matchesFinanceDataScope(row,scope)&&(!search||
+        .filter(row=>matchesFinanceDataScope(row,scope)&&commercialEventMatches(row,raw)&&(!search||
           [financeReference(row),row.external_reference,row.id,row.note,label(row.kind),label(row.channel)]
             .some(value=>typeof value==='string'&&value.toLocaleLowerCase('de-DE').includes(search))))
         .sort((a,b)=>String(b.occurred_on??'').localeCompare(String(a.occurred_on??''))||String(a.id).localeCompare(String(b.id)));
@@ -182,7 +201,25 @@ export async function POST(request: Request): Promise<Response> {
       }
       const events=(journalExport?matching:matching.slice((page-1)*PAGE_CAP,page*PAGE_CAP))
         .map(row=>({...row,historical_shop_test:historicalShopTestLabel(row)} as Record<string,unknown>));
-      if(journalExport)return json({ok:true,events,expenses:[],period},200);
+      let expenses:Awaited<ReturnType<typeof classifyExpenses>>=[];
+      if(raw.includeExpenses===true&&raw.undated!==true){
+        const allExpenses=await readPortalPages(admin,'business_expenses',q=>raw.period==='all'?q:
+          q.gte('occurred_on',period.from).lt('occurred_on',period.to),'id');
+        const classified=await classifyExpenses(admin,allExpenses);
+        const matches=classified.filter(row=>commercialExpenseMatches(row,raw,scope)&&(!search||
+          [row.description,row.vendor,row.id].some(value=>typeof value==='string'&&value.toLocaleLowerCase('de-DE').includes(search))));
+        for(let start=0;start<matches.length;start+=100){
+          const batch=matches.slice(start,start+100);
+          const cancellation=await admin.rpc('admin_manual_cancellation_status_v1',{subject:'business_expense',ids:batch.map(row=>row.id)});
+          if(cancellation.error||!Array.isArray(cancellation.data))throw Error('Expense cancellations unavailable');
+          const cancelled=new Set(cancellation.data);
+          for(const row of batch)expenses.push({...row,cancelled:cancelled.has(row.id)});
+        }
+        expenses.sort((a,b)=>String(b.occurred_on).localeCompare(String(a.occurred_on)));
+      }
+      if(journalExport)return json({ok:true,events,expenses,period},200);
+      const expensePage=typeof raw.expensePage==='number'&&Number.isSafeInteger(raw.expensePage)
+        ? Math.min(Math.max(1,raw.expensePage),Math.max(1,Math.ceil(expenses.length/PAGE_CAP))):1;
       const planIds=[...new Set(events.map(r=>r.annual_plan_id).filter((v):v is string=>typeof v==='string'))];
       if(planIds.length){
         const plans=await admin.from('annual_plans').select('id,variant_id').in('id',planIds);
@@ -205,7 +242,7 @@ export async function POST(request: Request): Promise<Response> {
         }
       }
       const effective=matching.filter(row=>row.cancelled!==true&&row.superseded!==true);
-      return json({ok:true,events,total:count,page,pageSize:PAGE_CAP,period,
+      return json({ok:true,events,expenses:expenses.slice((expensePage-1)*PAGE_CAP,expensePage*PAGE_CAP),expensePage,expenseCount:expenses.length,total:count,page,pageSize:PAGE_CAP,period,
         incoming:journalAmounts(effective,'inflow'),outgoing:journalAmounts(effective,'outflow')},200);
     }
     return json({error:"Unbekannte Aktion."},400);

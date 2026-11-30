@@ -14,7 +14,7 @@ function load(file,imports = {}) {
   const code=readFileSync(new URL('../'+file,import.meta.url),'utf8');
   const exports={};
   const js=ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
-  vm.runInNewContext(js,{exports,require:name=>imports[name]??require(name),Response,Request,Buffer,File,URL});
+  vm.runInNewContext(js,{exports,require:name=>imports[name]??(name.endsWith('/commercialCostsRead.ts')?{classifyExpenses:async(_,rows)=>rows}:require(name.replace('../../../../lib/','../lib/'))),Response,Request,Buffer,File,URL});
   return exports;
 }
 

@@ -109,5 +109,5 @@ export async function readFinanceSummary(admin: SupabaseClient, period: ReturnTy
     !costCompleteness([subject], basis.coverage, [], []).directComplete);
   const historicTestCostGaps=missingFulfilments.filter(subject=>
     isHistoricalShopTest(subject.kind,subject.id)||isHistoricalShopTest('order',subject.order_id)).length;
-  return { basis, events:filtered, historicalTestCoverage, summary:monitoredSummary, missingFulfilments, historicTestCostGaps };
+  return { basis, events:filtered, effectiveEvents:events, historicalTestCoverage, summary:monitoredSummary, missingFulfilments, historicTestCostGaps };
 }

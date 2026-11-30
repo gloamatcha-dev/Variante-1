@@ -96,6 +96,7 @@ export function portalPeriod(raw:Record<string,unknown>,today=new Date()) {
   const berlin=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(today);
   const year=Number(berlin.slice(0,4)),month=Number(berlin.slice(5,7))-1;
   const iso=(date:Date)=>date.toISOString().slice(0,10);
+  if(raw.period==='quarter'){const start=Math.floor(month/3)*3;return {from:iso(new Date(Date.UTC(year,start,1))),to:iso(new Date(Date.UTC(year,start+3,1)))};}
   if(raw.period==='year')return {from:`${year}-01-01`,to:`${year+1}-01-01`};
   if(raw.period==='last_month')return {from:iso(new Date(Date.UTC(year,month-1,1))),to:iso(new Date(Date.UTC(year,month,1)))};
   if(raw.period==='custom' && typeof raw.from==='string' && typeof raw.to==='string'

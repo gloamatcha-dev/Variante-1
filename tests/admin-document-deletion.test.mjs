@@ -32,7 +32,7 @@ function portal(canCleanup=true,links=[],documentOverrides={},failure,cancelledE
       portalRequest:async(_,request)=>{requests.push(request);if(failure)throw Error(failure);return {ok:true};},
       usePortalRead:()=>({data:{documents:[row],links,canCleanup,cancelledExpenseIds},refresh:()=>refreshes++})};
     if(name.includes('adminPortalModel'))return {text:String,date:String,label:String};
-    if(name==='../lib/documentList.ts')return require(name);
+    if(name==='../lib/commercialCosts.ts'||name==='../lib/documentList.ts')return require(name);
     if(name.startsWith('.'))return {AdminDocumentFacts:noop,documentAmount:String};
     return require(name);
   }});

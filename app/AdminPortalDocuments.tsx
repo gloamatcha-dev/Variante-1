@@ -1,4 +1,5 @@
 "use client";
+import {BUSINESS_AREAS,COST_CATEGORIES,areaLabel,businessArea,categoryLabel,costCategory} from '../lib/commercialCosts.ts';
 import {useRef,useState,type FormEvent} from 'react';
 import {documentAmountFields,documentAmountsToCents,formatDocumentAmountInput,isDocumentCentCurrency} from '../lib/documentAmountInput';
 import type {reviewDocumentPages} from '../lib/documentOcrPages';
@@ -50,6 +51,8 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
   const [notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
   const [confirmedSingle,setConfirmedSingle]=useState(false);
   const [filters,setFilters]=useState(defaultDocumentFilters);
+  const [expenseArea,setExpenseArea]=useState('all');
+  const [expenseCategory,setExpenseCategory]=useState('all');
   const [page,setPage]=useState(1);
   const [metadataError,setMetadataError]=useState('');
   const extractedFields=useRef<Record<string,string>>({});
@@ -85,7 +88,20 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
   const discardableArchive=new Set((data?.discardableArchivedIds??[]) as string[]);
   const range=documentPeriod(filters);
   const orderReferences=(data?.orderReferences??{}) as Record<string,string[]>;
-  const filtered=filterDocuments(docs,filters,expenseDocumentIds,invoiceTypes,orderReferences,range);
+  const expenseById=new Map(((data?.linkedExpenses??[]) as PortalRow[]).map(row=>[row.id,row]));
+  const expensesByDocument=new Map<unknown,PortalRow[]>();
+  for(const link of links){
+    if(link.subject_type!=='business_expense')continue;
+    const expense=expenseById.get(link.subject_id);
+    if(!expense)continue;
+    const rows=expensesByDocument.get(link.document_id)??[];
+    rows.push(expense);
+    expensesByDocument.set(link.document_id,rows);
+  }
+  const inCostScope=expenseArea==='all'&&expenseCategory==='all'?docs:docs.filter(row=>
+    expensesByDocument.get(row.id)?.some(expense=>(expenseArea==='all'||businessArea(expense.business_area,expense.channel)===expenseArea)
+      &&(expenseCategory==='all'||costCategory(expense.cost_category,expense.category)===expenseCategory)));
+  const filtered=filterDocuments(inCostScope,filters,expenseDocumentIds,invoiceTypes,orderReferences,range);
   const totalPages=Math.max(1,Math.ceil(filtered.length/documentPageSize));
   const currentPage=Math.min(page,totalPages);
   const visibleDocs=filtered.slice((currentPage-1)*documentPageSize,currentPage*documentPageSize);
@@ -385,7 +401,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
         <option value="invoice">Ausgangsrechnungen aus dem Register</option>
         <option value="correction">Rechnungskorrekturen und Gutschriften aus dem Register</option>
       </select></label>
-      <button type="button" onClick={()=>changeFilters(defaultDocumentFilters)}>Filter zurücksetzen</button>
+      <button type="button" onClick={()=>{changeFilters(defaultDocumentFilters);setExpenseArea('all');setExpenseCategory('all');}}>Filter zurücksetzen</button>
       </div>
       {filters.period==='custom'&&<div className="portal-controls finance-document-dates">
         <label>Von<input type="date" value={filters.from} onChange={event=>changeFilters({from:event.target.value})}/></label>
@@ -393,6 +409,12 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       </div>}
       {range&&!range.ok&&<p role="alert">{range.reason}</p>}
       <div className="portal-controls finance-document-secondary">
+        <label>Geschäftsbereich<select value={expenseArea} onChange={event=>{setExpenseArea(event.target.value);setPage(1);}}>
+          <option value="all">Alle Bereiche</option>{Object.entries(BUSINESS_AREAS).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+        </select></label>
+        <label>Kostenkategorie<select value={expenseCategory} onChange={event=>{setExpenseCategory(event.target.value);setPage(1);}}>
+          <option value="all">Alle Kategorien</option>{Object.entries(COST_CATEGORIES).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+        </select></label>
         <label>Ausgabenzuordnung<select value={filters.association} onChange={event=>changeFilters({association:event.target.value})}>
           <option value="all">Alle</option><option value="linked">Bereits zugeordnet</option><option value="unlinked">Noch nicht zugeordnet</option>
         </select></label>
@@ -480,6 +502,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
     <RecordDetails row={selected} title={text(selected?.title)} onClose={()=>setSelectedId(null)}>
       {selected&&<>
         <AdminDocumentFacts row={selected}/>
+        {expensesByDocument.get(selected.id)?.map(expense=><p key={String(expense.id)}>{areaLabel(expense.business_area,expense.channel)} · {categoryLabel(expense.cost_category,expense.category)}</p>)}
         {cancelledDocumentIds.has(String(selected.id))&&<p>Ausgabe storniert</p>}
         {Boolean(selected.archived_at)&&<p>Archiviert am {date(String(selected.archived_at).slice(0,10))}. Original und Verknüpfungen bleiben erhalten.</p>}
         {cleanupPending&&<p>Löschung offen. Zuordnung und Bearbeitung sind gesperrt.</p>}

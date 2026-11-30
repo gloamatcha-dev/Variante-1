@@ -1,3 +1,5 @@
+import {accountingCategory,isBusinessArea,isCostCategory} from '../../../../lib/commercialCosts.ts';
+import {classifyExpenses} from '../../../../lib/commercialCostsRead.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {requireAdminIdentity} from '../../../../lib/adminActionRoute.ts';
 import {readPortalPages} from '../../../../lib/adminPortalRead.ts';
@@ -131,7 +133,12 @@ export async function POST(request:Request) {
       ]);
       if(cancelled.error||discardable.error||!Array.isArray(cancelled.data)||!Array.isArray(discardable.data))
         return json({error:'Archiv- oder Stornierungsstatus konnte nicht geladen werden.'},503);
-      return json({ok:true,documents,links,invoiceTypes,orderReferences,cancelledExpenseIds:cancelled.data,
+      const expenseRows:Awaited<ReturnType<typeof readPortalPages>>=[];
+      for(let offset=0;offset<expenseIds.length;offset+=100)
+        expenseRows.push(...await readPortalPages(admin,'business_expenses',q=>q.in('id',expenseIds.slice(offset,offset+100)),
+          'id','id,category,channel'));
+      const linkedExpenses=await classifyExpenses(admin,expenseRows);
+      return json({ok:true,documents,links,invoiceTypes,orderReferences,linkedExpenses,cancelledExpenseIds:cancelled.data,
         discardableArchivedIds:discardable.data,canCleanup,canReadRegisteredInvoices:canCleanup});
     }
     if(action==='expense_receipt_targets'&&!multipart){
@@ -142,13 +149,13 @@ export async function POST(request:Request) {
       if(receipt.data?.currency!=='EUR'||!(receipt.data.gross_cents>0))return json({ok:true,expenses:[]});
       const expenses=await readPortalPages(admin,'business_expenses',query=>query
         .eq('gross_cents',receipt.data!.gross_cents).neq('category','payment_fee'),
-        'id','id,occurred_on,description,category,vat_cents,payment_status');
+        'id','id,occurred_on,description,category,channel,vat_cents,payment_status');
       const cancelled=expenses.length ? await admin.rpc('admin_manual_cancellation_status_v1',{
         subject:'business_expense',ids:expenses.map(row=>row.id),
       }) : {data:[],error:null};
       if(cancelled.error||!Array.isArray(cancelled.data))return json({error:'Ausgabenstatus ist nicht verfügbar.'},503);
       const cancelledIds=new Set(cancelled.data);
-      return json({ok:true,expenses:expenses.filter(row=>!cancelledIds.has(row.id))});
+      return json({ok:true,expenses:await classifyExpenses(admin,expenses.filter(row=>!cancelledIds.has(row.id)))});
     }
     if (action==='accounting_context'&&!multipart) {
       if (!uuid(input.id)) return json({error:'Ungültiger Beleg.'},400);
@@ -195,11 +202,15 @@ export async function POST(request:Request) {
         (input.expenseId!=null&&!linking)||(input.orderId!=null&&!uuid(input.orderId))||
         (!linking&&(typeof input.category!=='string'||input.category.length>32)))
         return json({error:'Bitte Beleg und Zuordnung ausdrücklich bestätigen.'},400);
-      const result=await admin.rpc('admin_assign_expense_receipt_v1',{
-        p_actor:actor,p_document:input.id,p_expense:input.expenseId??null,
-        p_category:linking?null:input.category,p_order:linking?null:input.orderId??null,
-        p_expected:{gross:expected.gross,tax:expected.tax,date:expected.date},
-      });
+      const classified=!linking&&(input.businessArea!==undefined||input.costCategory!==undefined);
+      if(classified&&(!isBusinessArea(input.businessArea)||!isCostCategory(input.costCategory)))
+        return json({error:'Geschäftsbereich und Kostenkategorie prüfen.'},400);
+      const common={p_actor:actor,p_document:input.id,p_order:linking?null:input.orderId??null,
+        p_expected:{gross:expected.gross,tax:expected.tax,date:expected.date}};
+      const result=classified&&isCostCategory(input.costCategory)
+        ? await admin.rpc('admin_assign_classified_receipt_v1',{...common,p_category:accountingCategory(input.costCategory,Boolean(input.orderId)),
+          p_area:input.businessArea,p_cost_category:input.costCategory})
+        : await admin.rpc('admin_assign_expense_receipt_v1',{...common,p_expense:input.expenseId??null,p_category:linking?null:input.category});
       if(result.error){
         if(result.error.code==='42501')return json({error:'Für diese Aktion fehlt die Berechtigung.'},403);
         if(result.error.message.includes('expense_receipt_historical_expense_active'))
