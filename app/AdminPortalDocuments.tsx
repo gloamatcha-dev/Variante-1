@@ -44,7 +44,7 @@ const documentLinkLabels:Record<string,string>={
   annual_plan:'Jahresplan',subscription:'Abonnement',b2b_agreement:'B2B-Vertrag',b2b_delivery:'B2B-Lieferung',
 };
 
-export function AdminPortalDocuments(){
+export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}){
   const {data,error,refresh}=usePortalRead('/api/admin/documents',{action:'list'});
   const [selectedId,setSelectedId]=useState<string|null>(null),[form,setForm]=useState(false);
   const [notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
@@ -68,11 +68,10 @@ export function AdminPortalDocuments(){
   const [removedIds,setRemovedIds]=useState<string[]>([]);
   const [purgedIds,setPurgedIds]=useState<string[]>([]);
   const [correctedIds,setCorrectedIds]=useState<string[]>([]);
-  const [showArchive,setShowArchive]=useState(false);
   const deleting=useRef(false);
   const allDocs=(data?.documents??[]) as PortalRow[];
   const docs=allDocs.filter(row=>!purgedIds.includes(String(row.id))&&
-    (showArchive?Boolean(row.archived_at):!row.archived_at&&!removedIds.includes(String(row.id))));
+    (historical?data?.canCleanup===true&&Boolean(row.archived_at):!row.archived_at&&!removedIds.includes(String(row.id))));
   const links=(data?.links??[]) as PortalRow[];
   const invoiceTypes=(data?.invoiceTypes??{}) as PortalRow;
   const selected=docs.find(row=>row.id===selectedId)??null;
@@ -250,13 +249,11 @@ export function AdminPortalDocuments(){
       setTimeout(()=>URL.revokeObjectURL(url),1000);
     });
   }
+  if(historical&&data&&data.canCleanup!==true)return null;
   return <>
-    <div className="portal-section-head"><h2>Geschäftsdokumente</h2><div className="finance-document-actions">
-      <label>Bestand<select value={showArchive?'archive':'active'} onChange={event=>{
-        setShowArchive(event.target.value==='archive');setPage(1);setSelectedId(null);setForm(false);setNotice('');
-      }}><option value="active">Aktive Dokumente</option><option value="archive">Archiv</option></select></label>
+    <div className="portal-section-head"><h2>{historical?'Historische Dokumentnachweise':'Geschäftsdokumente'}</h2><div className="finance-document-actions">
       <button type="button" onClick={refresh}>Aktualisieren</button>
-      {!showArchive&&<button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>}
+      {!historical&&<button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>}
     </div></div>
     {notice&&<p role="status">{notice}</p>}
     {form&&<form className="portal-form admin-data-card" aria-label="Rechnung oder Dokument hochladen" onInput={event=>{
@@ -359,8 +356,8 @@ export function AdminPortalDocuments(){
     </form>}
     <ReadState data={data} error={error} retry={refresh}>
       <section className="finance-document-browser" aria-label="Dokumentenliste">
-      <dl className="finance-dashboard-facts" aria-label="Gesamter zugänglicher Dokumentenbestand">
-        {([['Dokumente insgesamt',docs.length],['Ausgabenbelege',expenses.length],['Ausgabenbelege zugeordnet',linkedExpenseCount],
+      <dl className="finance-dashboard-facts" aria-label={historical?'Historische Dokumentnachweise':'Aktiver Dokumentenbestand'}>
+        {([[historical?'Historische Nachweise':'Aktive Dokumente',docs.length],['Ausgabenbelege',expenses.length],['Ausgabenbelege zugeordnet',linkedExpenseCount],
           ['Ausgabenbelege ohne Zuordnung',expenses.length-linkedExpenseCount],['Rechnungsbelege mit fehlenden Angaben',incompleteCount]] as const)
           .map(([title,count])=><div key={title}><dt>{title}</dt><dd>{count}</dd></div>)}
       </dl>

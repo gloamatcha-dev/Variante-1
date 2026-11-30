@@ -36,7 +36,7 @@ function portal(canCleanup=true,links=[],documentOverrides={},failure,cancelledE
     if(name.startsWith('.'))return {AdminDocumentFacts:noop,documentAmount:String};
     return require(name);
   }});
-  const render=()=>{cursor=0;return exports.AdminPortalDocuments();};
+  const render=(historical=false)=>{cursor=0;return exports.AdminPortalDocuments({historical});};
   return {row,requests,render,refreshes:()=>refreshes};
 }
 
@@ -106,9 +106,11 @@ test('an expense receipt shows three actions and no fields',()=>{
 
 test('an archived receipt still offers the explicit Owner correction',async()=>{
   const app=portal(true,[{document_id:'fixture',subject_type:'business_expense'}],{kind:'expense_receipt',archived_at:'2026-11-30'});
-  find(app.render(),node=>node.type==='select'&&node.props?.value==='active').props.onChange({target:{value:'archive'}});
-  find(app.render(),byType(BusinessTable)).props.rowActions(app.row).props.onClick();
-  const dialog=find(app.render(),byType('dialog'));
+  const active=app.render();
+  assert.equal(find(active,byType(BusinessTable)).props.rows.length,0);
+  assert.equal(find(active,node=>node.type==='option'&&node.props.value==='archive'),undefined);
+  find(app.render(true),byType(BusinessTable)).props.rowActions(app.row).props.onClick();
+  const dialog=find(app.render(true),byType('dialog'));
   assert.equal(find(dialog,node=>node.props?.value==='document_only'),undefined);
   await find(dialog,byType('form')).props.onSubmit(submit('correct_expense'));
   assert.equal(app.requests[0].mode,'correct_expense');
@@ -117,8 +119,7 @@ test('an archived receipt still offers the explicit Owner correction',async()=>{
 test('archive retains the cancelled expense label without offering a second correction',()=>{
   const app=portal(true,[{document_id:'fixture',subject_type:'business_expense',subject_id:'cancelled'}],
     {kind:'expense_receipt',archived_at:'2026-11-30'},undefined,['cancelled']);
-  find(app.render(),node=>node.type==='select'&&node.props?.value==='active').props.onChange({target:{value:'archive'}});
-  const table=find(app.render(),byType(BusinessTable));
+  const table=find(app.render(true),byType(BusinessTable));
   assert.equal(table.props.rowActions(app.row),false);
   assert.equal(table.props.columns.find(col=>col.key==='expense_assignment').render(app.row).props.children,'Ausgabe storniert');
 });

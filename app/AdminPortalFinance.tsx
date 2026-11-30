@@ -14,7 +14,7 @@ import {berlinSyncTime} from '../lib/globalFinanceSync';
 import type {FinanceDataScope} from '../lib/historicalShopTests';
 import { BusinessContext, BusinessTable, Chip, Period, ReadState, RecordDetails, Tabs, portalRequest, usePortalRead } from './AdminPortalShared';
 
-export function AdminPortalFinance({tab,onTab,onSessionLost,onCreator,navigate,initialFilter=""}:{tab:string;onTab:(tab:string)=>void;onSessionLost:()=>void;onCreator?:()=>void;navigate?:FinanceNavigate;initialFilter?:string}){
+export function AdminPortalFinance({tab,onTab,onSessionLost,onCreator,navigate,isOwner=false,initialFilter=""}:{tab:string;isOwner?:boolean;onTab:(tab:string)=>void;onSessionLost:()=>void;onCreator?:()=>void;navigate?:FinanceNavigate;initialFilter?:string}){
   const [period,setPeriod]=useState<PortalRow>({period:'month'});
   const [dataScope,setDataScope]=useState<FinanceDataScope>('business');
   const scopedPeriod={...period,dataScope};
@@ -28,12 +28,12 @@ export function AdminPortalFinance({tab,onTab,onSessionLost,onCreator,navigate,i
   return <div className="finance-workbench">
     <div className="admin-data-card admin-finance-tabs"><Tabs items={FINANCE_TABS} value={tab} onChange={onTab}/></div>
     {tab==='AUSGABEN'?<><p className="portal-note">Erfasste Ausgaben werden unabhängig von der Shop-Testklassifizierung angezeigt.</p><AdminCosts onSessionLost={onSessionLost} expensesOnly initialFilter={initialFilter}/></>
-      :tab==='DOKUMENTE'?<><p className="portal-note">Gespeicherte Dokumente bleiben unabhängig von der Shop-Testklassifizierung zugänglich.</p><AdminPortalDocuments/></>:<>
+      :tab==='DOKUMENTE'?<><p className="portal-note">Aktive Dokumente werden unabhängig von der Shop-Testklassifizierung angezeigt.</p><AdminPortalDocuments/></>:<>
         {tab!==FINANCE_TABS[0]&&<div className="portal-controls finance-common-filters"><Period value={period} onChange={setPeriod} allowAll/>{scopeControl}</div>}
         {book?<><div className="finance-journal-sync">{sync?.compactHeader??<span>Letzter erfolgreicher Abgleich · {berlinSyncTime(sync?.status?.last_success_at)}</span>}
           <details><summary>Finanzprüfung</summary>{syncDetails}</details></div>
           <Ledger key={JSON.stringify(scopedPeriod)} period={scopedPeriod} navigate={navigate}/></>
-        :tab==='AUSWERTUNGEN'?<FinanceReports period={scopedPeriod} onCreator={onCreator} navigate={navigate} syncDetails={syncDetails}/>
+        :tab==='AUSWERTUNGEN'?<FinanceReports isOwner={isOwner} period={scopedPeriod} onCreator={onCreator} navigate={navigate} syncDetails={syncDetails}/>
         :<FinanceDashboard period={period} setPeriod={setPeriod} navigate={navigate} dataScope={dataScope} scopeControl={scopeControl}/>}
       </>}
   </div>;
@@ -58,9 +58,15 @@ function FinanceExport({query,journal=false}:{query:PortalRow;journal?:boolean})
       {exportError&&<p role="alert" className="portal-error">{exportError}</p>}
     </div>;
 }
-function FinanceReports({period,onCreator,navigate,syncDetails}:{period:PortalRow;onCreator?:()=>void;navigate?:FinanceNavigate;syncDetails:ReactNode}){
+function FinanceReports({period,onCreator,navigate,syncDetails,isOwner}:{period:PortalRow;isOwner:boolean;onCreator?:()=>void;navigate?:FinanceNavigate;syncDetails:ReactNode}){
+  const [showEvidence,setShowEvidence]=useState(false);
   return <FinanceOverview period={period} reports onCreator={onCreator} navigate={navigate} syncDetails={syncDetails}
-    footer={<FinanceExport query={period}/>}/>;
+    footer={<><FinanceExport query={period}/>{isOwner&&<section className="admin-data-card admin-finance-section">
+      <button type="button" aria-expanded={showEvidence} onClick={()=>setShowEvidence(value=>!value)}>
+        {showEvidence?'Historische Dokumentnachweise schließen':'Historische Dokumentnachweise öffnen'}
+      </button>
+      {showEvidence&&<AdminPortalDocuments historical/>}
+    </section>}</>}/>;
 }
 
 function journalTotal(value:unknown){
