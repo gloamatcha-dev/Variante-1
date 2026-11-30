@@ -179,7 +179,25 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     const historicalExpense=exec(expenseFrom(historical,3300,null,'2026-09-11'));
     exec(`update business_expenses set payment_status='paid' where id='${historicalExpense}'`);
     exec(sql('20261129230000_document_cleanup_owned_expense.sql'));
+    exec('alter table documents add column mime_type text, add column byte_size int');
+    exec(sql('20261130000000_document_cleanup_confirmation.sql'));
+    const confirm=(id,step='start',operation='null',who=actor)=>
+      `select public.admin_document_cleanup_confirmed_v1('${who}','${id}','${step}',${operation})`;
+    const empty='00000000-0000-4000-8000-000000000034';
+    exec(`insert into documents(id,kind,title,storage_path) values ('${empty}','other','Empty registration','${objectPath(empty)}');
+      select public.record_admin_activity('${actor}','documents','document_registered','document','${empty}','fixture',gen_random_uuid(),'{}');`);
+    assert.match(query(confirm(empty,'start','null',viewer)).stderr,/cleanup_forbidden/);
+    exec(`insert into storage.objects values ('gloa-finance-documents','${objectPath(empty)}')`);
+    assert.match(query(confirm(empty)).stderr,/cleanup_review_required/);
+    exec(`delete from storage.objects where name='${objectPath(empty)}'`);
+    exec(`insert into document_links values ('${empty}','order','${existing}')`);
+    assert.match(query(confirm(empty)).stderr,/cleanup_draft_linked/);
+    exec(`delete from document_links where document_id='${empty}'`);
+    assert.deepEqual(JSON.parse(exec(confirm(empty))),{completed:true,expense_removed:false});
+    assert.equal(exec(`select count(*) from documents where id='${empty}'`),'0');
+    assert.match(query(confirm(draft)).stderr,/cleanup_review_required/);
     const automatic=exec(expenseFrom(cleaned,2000,null,'2026-09-10'));
+    assert.match(query(confirm(cleaned)).stderr,/cleanup_draft_linked/);
     assert.match(query(cleanup(cleaned,'start','null',viewer)).stderr,/cleanup_forbidden/);
     assert.match(query(cleanup(october)).stderr,/expense_origin_unknown/);
     assert.match(query(cleanup(september)).stderr,/payment_review_required/);
@@ -207,10 +225,10 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     blockedUpdate(`update document_links set subject_type='business_expense',subject_id='${automatic}' where document_id='${draft}'`);
     assert.equal(exec(`select count(*) from document_links where document_id='${cleaned}' and subject_id='${automatic}'`),'1');
     exec(`delete from document_links where document_id='${draft}'`);
-    const resumed=JSON.parse(exec(cleanup(cleaned)));
+    const resumed=JSON.parse(exec(confirm(cleaned)));
     assert.equal(resumed.operation,started.operation);
     assert.equal(resumed.object_present,false);
-    assert.deepEqual(JSON.parse(exec(cleanup(cleaned,'finish',op))),{completed:true,expense_removed:true});
+    assert.deepEqual(JSON.parse(exec(confirm(cleaned,'finish',op))),{completed:true,expense_removed:true});
     assert.equal(exec(`select count(*) from document_links where document_id='${cleaned}' or subject_id='${automatic}'`),'0');
     assert.equal(exec(`select count(*) from documents where id='${cleaned}'`),'0');
     assert.equal(exec("select sum(gross_cents) from business_expenses"),'21188');
@@ -261,7 +279,7 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     assert.equal(exec(`select count(*) from business_expenses where id='${duplicateExpense}'`),'0');
     assert.equal(exec(`select count(*) from storage.objects where name='${objectPath(october)}'`),'1');
     assert.equal(exec("select sum(gross_cents) from business_expenses"),'17888');
-    assert.equal(exec("select count(*) from admin_activity_log where action='document_cleanup_completed'"),'4');
+    assert.equal(exec("select count(*) from admin_activity_log where action='document_cleanup_completed'"),'5');
   } finally {
     if(existsSync(path.join(data,'postmaster.pid'))) ok(run('pg_ctl',['-D',data,'-m','fast','-w','stop']));
     const resolved=realpathSync(dir);

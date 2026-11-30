@@ -12,7 +12,7 @@ const BusinessTable=()=>null;
 const RecordDetails=()=>null;
 const noop=()=>null;
 
-function portal(canCleanup=true,links=[],documentOverrides={}){
+function portal(canCleanup=true,links=[],documentOverrides={},failure){
   const state=[];
   let cursor=0,refreshes=0;
   const requests=[];
@@ -26,10 +26,10 @@ function portal(canCleanup=true,links=[],documentOverrides={}){
     useRef(initial){return react.useState({current:initial})[0];},
   };
   const exports={};
-  vm.runInNewContext(code,{exports,FormData:class {get(key){return {disposition:'synthetic',review:'Proven synthetic test fixture'}[key];}},require(name){
+  vm.runInNewContext(code,{exports,Error,require(name){
     if(name==='react')return react;
     if(name.endsWith('AdminPortalShared'))return {BusinessTable,RecordDetails,ReadState:noop,
-      portalRequest:async(_,request)=>requests.push(request),
+      portalRequest:async(_,request)=>{requests.push(request);if(failure)throw Error(failure);return {ok:true};},
       usePortalRead:()=>({data:{documents:[row],links,canCleanup},refresh:()=>refreshes++})};
     if(name.includes('adminPortalModel'))return {text:String,date:String,label:String};
     if(name==='../lib/documentList.ts')return require(name);
@@ -59,7 +59,7 @@ test('cancel keeps the document; confirm removes it from stale list and closes i
   open(app);
   deleteAction(app).props.onClick();
   const dialog=()=>find(app.render(),byType('dialog'));
-  assert.equal(find(dialog(),byType('h2')).props.children,app.row.title);
+  assert.equal(find(dialog(),byType('h2')).props.children,'Dokument endgültig löschen?');
   find(dialog(),node=>node.props?.children==='Abbrechen').props.onClick();
   assert.equal(dialog(),undefined);
   assert.equal(app.requests.length,0);
@@ -69,31 +69,34 @@ test('cancel keeps the document; confirm removes it from stale list and closes i
   assert.equal(app.requests.length,1);
   assert.equal(app.requests[0].action,'cleanup_document');
   assert.equal(app.requests[0].confirmed,true);
+  assert.deepEqual(Object.keys(app.requests[0]).sort(),['action','confirmed','id']);
   assert.equal(table().props.rows.length,0);
   assert.equal(find(app.render(),byType(RecordDetails)).props.row,null);
   assert.equal(app.refreshes(),1);
 });
 
-test('viewer has no delete action and a linked document has no confirmation form',()=>{
+test('viewer has no delete action and a protected document shows the server explanation',async()=>{
   const viewer=portal(false);
   open(viewer);
   assert.equal(deleteAction(viewer),undefined);
   assert.equal(find(viewer.render(),byType(BusinessTable)).props.rowActions(viewer.row),false);
-  const owner=portal(true,[{document_id:'fixture',subject_type:'financial_event'}]);
+  const owner=portal(true,[{document_id:'fixture',subject_type:'financial_event'}],{},'Geschützter Zahlungsnachweis.');
   open(owner);
   deleteAction(owner).props.onClick();
-  const dialog=find(owner.render(),byType('dialog'));
-  assert.match(find(dialog,byType('p')).props.children,/Finanzbuchung verkn/);
-  assert.equal(find(dialog,byType('form')),undefined);
+  const dialog=()=>find(owner.render(),byType('dialog'));
+  await find(dialog(),byType('form')).props.onSubmit({preventDefault(){}});
+  assert.equal(find(dialog(),node=>node.props?.role==='alert').props.children,'Geschützter Zahlungsnachweis.');
+  assert.equal(find(owner.render(),byType(BusinessTable)).props.rows.length,1);
+  assert.equal(owner.refreshes(),0);
 });
 
-test('an expense receipt requires original review and a reason even with currency present',()=>{
+test('an expense receipt shows exactly two buttons and no fields',()=>{
   const app=portal(true,[{document_id:'fixture',subject_type:'business_expense'}],{kind:'expense_receipt',currency:'EUR',gross_cents:11900});
   find(app.render(),byType(BusinessTable)).props.rowActions(app.row).props.onClick();
   const dialog=find(app.render(),byType('dialog'));
   assert.equal(dialog.props.className,'portal-document-delete-dialog');
-  assert.ok(find(dialog,node=>typeof node.props?.children==='string'&&node.props.children.startsWith('Original zur')));
-  assert.equal(find(dialog,node=>node.props?.name==='originalReviewed').props.disabled,true);
-  assert.equal(find(dialog,node=>node.props?.name==='review').props.required,true);
-  assert.equal(find(dialog,node=>node.props?.type==='submit').props.disabled,true);
+  assert.equal(find(dialog,node=>['input','select','textarea','a'].includes(node.type)),undefined);
+  const actions=find(dialog,node=>node.props?.className==='portal-document-delete-actions');
+  assert.equal(JSON.stringify(actions.props.children.map(button=>button.props.children)),JSON.stringify(['Abbrechen','Endgültig löschen']));
+  assert.equal(find(dialog,node=>node.props?.type==='submit').props.disabled,false);
 });

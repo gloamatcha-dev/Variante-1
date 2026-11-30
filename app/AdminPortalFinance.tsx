@@ -28,7 +28,7 @@ export function AdminPortalFinance({tab,onTab,onSessionLost,onCreator,navigate,i
   return <div className="finance-workbench">
     <div className="admin-data-card admin-finance-tabs"><Tabs items={FINANCE_TABS} value={tab} onChange={onTab}/></div>
     {tab==='AUSGABEN'?<><p className="portal-note">Erfasste Ausgaben werden unabhängig von der Shop-Testklassifizierung angezeigt.</p><AdminCosts onSessionLost={onSessionLost} expensesOnly initialFilter={initialFilter}/></>
-      :tab==='DOKUMENTE'?<><p className="portal-note">Gespeicherte Dokumente bleiben unabhängig von der Shop-Testklassifizierung zugänglich.</p><AdminPortalDocuments onReviewExpense={()=>onTab('AUSGABEN')}/></>:<>
+      :tab==='DOKUMENTE'?<><p className="portal-note">Gespeicherte Dokumente bleiben unabhängig von der Shop-Testklassifizierung zugänglich.</p><AdminPortalDocuments/></>:<>
         {tab!==FINANCE_TABS[0]&&<div className="portal-controls finance-common-filters"><Period value={period} onChange={setPeriod} allowAll/>{scopeControl}</div>}
         {book?<><div className="finance-journal-sync">{sync?.compactHeader??<span>Letzter erfolgreicher Abgleich · {berlinSyncTime(sync?.status?.last_success_at)}</span>}
           <details><summary>Finanzprüfung</summary>{syncDetails}</details></div>

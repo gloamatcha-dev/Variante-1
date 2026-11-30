@@ -198,60 +198,9 @@ export async function POST(request:Request) {
     if(action==='cleanup_document'&&!multipart){
       if(!uuid(input.id)||input.confirmed!==true)return json({error:'Löschung ausdrücklich bestätigen.'},400);
       if(write.identity.role!=='owner')return json({error:'Nur der Owner darf Dokumente löschen.'},403);
-      const proof=typeof input.review==='string'?input.review.trim():'';
-      const classification=input.disposition==='synthetic'?'Synthetischer Testbeleg':
-        input.disposition==='draft'?'Verwerfbarer Entwurf':input.disposition==='duplicate'?'Doppelerfassung':null;
-      let review:string|null=null;
-      if(input.resume===true){
-        const state=await admin.from('documents').select('cleanup_operation_id').eq('id',input.id).maybeSingle();
-        if(state.error)return json({error:'Löschstatus konnte nicht geprüft werden.'},503);
-        if(!uuid(state.data?.cleanup_operation_id))return json({error:'Keine offene Löschung gefunden.'},409);
-      }else{
-        if(!classification||proof.length<15||proof.length>450)
-          return json({error:'Herkunft und Aufbewahrungsfreiheit des Belegs belegen.'},409);
-        const duplicate=input.disposition==='duplicate';
-        if(duplicate&&(!uuid(input.retainedDocumentId)||input.retainedDocumentId===input.id||
-          input.noSeparatePayment!==true||input.originalReviewed!==true))
-          return json({error:'Das aufzubewahrende Original auswählen und bestätigen, dass zur Kopie keine eigene Zahlung gehört.'},409);
-        review=classification+' | '+proof;
-        if(input.originalReviewed===true){
-          if(proof.length>(duplicate?350:400))return json({error:'Den Nachweis kürzen.'},400);
-          const original=await admin.from('documents').select('storage_path,file_sha256,kind').eq('id',input.id).maybeSingle();
-          if(original.error)return json({error:'Original konnte nicht geprüft werden.'},503);
-          if(original.data?.kind==='expense_receipt'){
-            const {storage_path:path,file_sha256:checksum}=original.data;
-            if(typeof path!=='string'||!new RegExp('^'+String(input.id)+'/original[.](pdf|jpg|png)$').test(path)||
-               typeof checksum!=='string'||!/^[a-f0-9]{64}$/.test(checksum))
-              return json({error:'Originaldatei ist nicht eindeutig zugeordnet.'},409);
-            const stored=await admin.storage.from(bucket).download(path);
-            if(stored.error||!stored.data||stored.data.size>fileLimit||
-               createHash('sha256').update(Buffer.from(await stored.data.arrayBuffer())).digest('hex')!==checksum)
-              return json({error:'Integrität des Originals konnte nicht bestätigt werden.'},409);
-            if(duplicate){
-              const retained=await admin.from('documents').select('storage_path,file_sha256,kind').eq('id',input.retainedDocumentId).maybeSingle();
-              if(retained.error)return json({error:'Das aufzubewahrende Original konnte nicht geprüft werden.'},503);
-              const retainedPath=retained.data?.storage_path;
-              const retainedHash=retained.data?.file_sha256;
-              if(retained.data?.kind!=='expense_receipt'||typeof retainedPath!=='string'||
-                !new RegExp('^'+String(input.retainedDocumentId).toLowerCase()+'/original[.](pdf|jpg|png)$').test(retainedPath)||
-                typeof retainedHash!=='string'||!/^[a-f0-9]{64}$/.test(retainedHash))
-                return json({error:'Das aufzubewahrende Original ist nicht eindeutig zugeordnet.'},409);
-              const retainedFile=await admin.storage.from(bucket).download(retainedPath);
-              if(retainedFile.error||!retainedFile.data||retainedFile.data.size>fileLimit||
-                createHash('sha256').update(Buffer.from(await retainedFile.data.arrayBuffer())).digest('hex')!==retainedHash)
-                return json({error:'Die Integrität des aufzubewahrenden Originals konnte nicht bestätigt werden.'},409);
-            }
-            review=duplicate?'duplicate-original:'+checksum+':'+String(input.retainedDocumentId).toLowerCase()+' | '+proof:
-              (input.disposition==='synthetic'?'synthetic-original:':'draft-original:')+checksum+' | '+proof;
-          }else if(duplicate){
-            return json({error:'Die Dublettenlöschung ist für Ausgabenbelege vorgesehen.'},409);
-          }
-        }
-        if(input.noSeparatePayment===true)review='no-separate-payment | '+review;
-      }
       let operation:string|null=null;
-      const cleanup=(step:string)=>admin.rpc('admin_document_cleanup_v1',{
-        actor,target:input.id,step,review,operation,
+      const cleanup=(step:string)=>admin.rpc('admin_document_cleanup_confirmed_v1',{
+        actor,target:input.id,step,operation,
       });
       const pending=()=>json({error:'Löschung nicht bestätigt. Bitte denselben Beleg erneut auswählen und die Löschung fortsetzen.'},503);
       try{
@@ -265,16 +214,18 @@ export async function POST(request:Request) {
             document_cleanup_expense_shared:'Die Ausgabenbuchung hat weitere Belege oder keine eindeutige Verknüpfung.',
             document_cleanup_expense_protected:'Die Ausgabenbuchung wurde inhaltlich bearbeitet, storniert oder ist mit einem anderen Geschäftsvorgang verknüpft.',
             document_cleanup_period_protected:'Der Kostenmonat ist bestätigt oder der Finanzzeitraum geschlossen.',
-            document_cleanup_review_required:'Original, Herkunft und Aufbewahrungsfreiheit müssen nachgewiesen sein.',
+            document_cleanup_review_required:'Für dieses Dokument fehlt ein gespeicherter Nachweis, dass es ohne Aufbewahrungsrisiko gelöscht werden darf.',
+            document_cleanup_draft_linked:'Der Beleg ist verknüpft. Es fehlt ein gespeicherter Nachweis, dass der Beleg und seine Verknüpfungen entfernt werden dürfen.',
             document_cleanup_duplicate_unverified:'Die Übereinstimmung oder Verfügbarkeit des aufzubewahrenden Originals ist nicht nachgewiesen.',
             document_cleanup_duplicate_expense_unverified:'Für das aufzubewahrende Original fehlt eine eigenständige Ausgabenbuchung. Die vorhandene Ausgabe wird deshalb geschützt.',
             document_cleanup_retained_original:'Der Beleg ist das aufzubewahrende Original eines offenen Löschvorgangs.',
-            document_cleanup_payment_review_required:'Bitte prüfe den Zahlungsstatus und bestätige, dass der zu entfernenden Erfassung keine eigene tatsächliche Zahlung zugeordnet ist.',
+            document_cleanup_payment_review_required:'Für diese Erfassung ist eine Zahlung angegeben. Ob sie ohne Verlust eines Zahlungsnachweises gelöscht werden darf, ist nicht nachgewiesen.',
           };
           if(['55000','22023','P0002'].includes(started.error.code))
             return json({error:reasons[started.error.message]??'Dokument ist nicht zur Löschung freigegeben.'},409);
           return pending();
         }
+        if(started.data?.completed===true)return json({ok:true,expenseRemoved:false});
         const path=started.data?.path;
         if(!uuid(started.data?.operation)||typeof path!=='string'||
           !new RegExp('^'+String(input.id)+'/original[.](pdf|jpg|png)$').test(path))return pending();
