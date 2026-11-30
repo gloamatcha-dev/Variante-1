@@ -60,7 +60,8 @@ begin
   select * into origin from public.document_owned_expenses where document_id=target;
   if origin.expense_id is not null then
     if origin.expense_id<>expense.id or
-       (origin.original_expense-'payment_status'-'updated_at') is distinct from (to_jsonb(expense)-'payment_status'-'updated_at')
+       (origin.original_expense-array['payment_status','channel','updated_at'])
+         is distinct from (to_jsonb(expense)-array['payment_status','channel','updated_at'])
     then raise exception 'document_correction_independent_expense' using errcode='55000'; end if;
   elsif not exists(
     select 1 from public.admin_activity_log a join public.admin_activity_log b on a.xmin=b.xmin and a.created_at=b.created_at
@@ -68,11 +69,11 @@ begin
       and a.entity_type='business_expense' and a.entity_id=expense.id::text
       and b.module='documents' and b.action='document_linked' and b.entity_type='document' and b.entity_id=target::text
       and b.metadata->>'subject_type'='business_expense' and b.metadata->>'subject_id'=expense.id::text
-      and a.metadata-'paymentStatus'=jsonb_build_object('occurredOn',expense.occurred_on,'category',expense.category,
+      and a.metadata-array['paymentStatus','channel']=jsonb_build_object('occurredOn',expense.occurred_on,'category',expense.category,
         'description',expense.description,'grossCents',expense.gross_cents,'vatCents',expense.vat_cents,
-        'channel',expense.channel,'orderId',expense.order_id,'vendor',expense.vendor,'note',expense.note,'recordedBy',expense.created_by)
+        'orderId',expense.order_id,'vendor',expense.vendor,'note',expense.note,'recordedBy',expense.created_by)
   ) then raise exception 'document_correction_independent_expense' using errcode='55000'; end if;
-  if expense.category<>'general' or expense.channel<>'internal'
+  if expense.category<>'general'
     or num_nonnulls(expense.order_id,expense.b2b_delivery_id,expense.creator_commission_id,expense.ugc_assignment_id)>0
     or exists(select 1 from public.finance_sync_sources where expense_id=expense.id)
     or exists(select 1 from public.direct_cost_coverage where business_expense_id=expense.id)

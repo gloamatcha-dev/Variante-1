@@ -375,6 +375,7 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     const corrected=exec(expenseFrom(correction,2800,null,'2026-10-04'));
     exec(expenseFrom(correctionOriginal,2800,null,'2026-10-04'));
     exec(`update documents set note='Original file plus unique internal note' where id='${correction}'`);
+    exec(`update business_expenses set channel='event' where id='${corrected}'`);
     assert.deepEqual(await (await remove(correction,'correct_expense')).json(),{ok:true,archived:true,expenseCancelled:true});
     assert.ok(files.has(objectPath(correction)));
     assert.ok(files.has(objectPath(correctionOriginal)));
@@ -408,12 +409,24 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
 
     const vista=fixtureId(50),secondVista=fixtureId(51);
     exec(`insert into documents(id,kind,title,issued_on,invoice_number,gross_cents,net_cents,tax_cents,currency,payment_status,storage_path,file_sha256) values
-      ('${vista}','expense_receipt','Vistaprint','2026-09-06','0238751401',7782,6539,1243,'EUR','paid','${objectPath(vista)}','${'b'.repeat(64)}'),
+      ('${vista}','expense_receipt','Vistaprint','2026-09-06','0238751401',7782,6539,1243,'EUR',null,'${objectPath(vista)}','${'b'.repeat(64)}'),
       ('${secondVista}','expense_receipt','Vistaprint zweite Rechnung','2026-09-08','0238805160',3494,2936,558,'EUR','paid','${objectPath(secondVista)}','${'c'.repeat(64)}');
       insert into storage.objects values ('gloa-finance-documents','${objectPath(vista)}'),('gloa-finance-documents','${objectPath(secondVista)}');`);
     const mistaken=exec(expenseFrom(vista,7782,1243,'2026-09-06'));
     const legitimate=exec(expenseFrom(secondVista,3494,558,'2026-09-08'));
-    exec(`update business_expenses set payment_status='paid' where id in ('${mistaken}','${legitimate}')`);
+    // The live receipt predates tracked ownership. Its creation and link share
+    // an audit transaction, followed by an Event/paid classification change.
+    exec(`delete from document_owned_expenses where document_id='${vista}';
+      with previous as materialized (select channel,payment_status from business_expenses where id='${mistaken}'),
+      changed as (update business_expenses set channel='event',payment_status='paid'
+        where id='${mistaken}' returning channel,payment_status)
+      select public.record_admin_activity('${actor}','finance','expense_updated','business_expense','${mistaken}',
+        'Fixture: channel and payment status changed',gen_random_uuid(),jsonb_build_object(
+          'before',jsonb_build_object('channel',previous.channel,'paymentStatus',previous.payment_status),
+          'after',jsonb_build_object('channel',changed.channel,'paymentStatus',changed.payment_status)))
+        from previous cross join changed;
+      update business_expenses set channel='event',payment_status='paid' where id='${legitimate}';`);
+    assert.equal(exec(`select channel||':'||payment_status from business_expenses where id='${mistaken}'`),'event:paid');
     exec(`insert into business_expenses(occurred_on,category,description,gross_cents,vat_cents,channel,payment_status,created_by)
       select case when n<=16 then '2026-09-15'::date else '2026-10-15'::date end,
         'general','Vistaprint-Abnahme weitere Ausgabe',case when n=16 then 3452 when n=22 then 4328 else 3000 end,
@@ -448,7 +461,8 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     for(let attempt=0;attempt<2;attempt++)
       assert.deepEqual(await (await remove(vista,'correct_expense')).json(),{ok:true,archived:true,expenseCancelled:true});
     assert.deepEqual(totals(),[71274,71274,71274,9742,51946,19328,23]);
-    assert.equal(exec(`select gross_cents from business_expenses where id='${legitimate}'`),'3494');
+    assert.equal(exec(`select gross_cents||':'||channel||':'||payment_status from business_expenses where id='${legitimate}'`),'3494:event:paid');
+    assert.equal(exec(`select public.accounting_is_cancelled_v1('business_expense','${legitimate}')`),'f');
     assert.equal(exec(`select count(*) from storage.objects where name='${objectPath(vista)}'`),'1');
     assert.equal(exec(`select count(*) from admin_activity_log where action='manual_position_cancelled' and entity_id='${mistaken}'`),'1');
     assert.equal(exec(`select metadata->>'previous_payment_status' from admin_activity_log where action='document_expense_corrected' and entity_id='${vista}'`),'paid');
