@@ -40,6 +40,11 @@ async function exerciseCards(bytes, expected){
   const batch=await readPdf(new Uint8Array(await source.arrayBuffer()),review);
   assert.equal(batch.batch,expected ? 'single' : 'multiple');
   const saved=[],uploads=new Map(),http=[];
+  const firstInvoice=batch.documents[0]?.review.fields;
+  const historical=firstInvoice?[{
+    id:'historical-invoice',archived_at:'2026-11-30',
+    issuer:firstInvoice.issuer,invoice_number:firstInvoice.invoiceNumber,
+  }]:[];
   let failure=null;
   const {POST}=load('app/api/admin/documents/route.ts',{
     '../../../../lib/adminActionRoute.ts':{requireAdminIdentity:async()=>({ok:true,identity:{role:'admin'},session:{userId:'actor'}})},
@@ -88,7 +93,7 @@ async function exerciseCards(bytes, expected){
   const {AdminPortalDocuments}=load('app/AdminPortalDocuments.tsx',{
     react,'../lib/documentCardStatus':status,'../lib/documentAmountInput':amounts,'../lib/documentOcrPreview':preview,'../lib/adminPortalModel.ts':model,
     './AdminDocumentFacts':load('app/AdminDocumentFacts.tsx',{'../lib/adminPortalModel.ts':model,'./AdminPortalShared':{}}),'./AdminPortalDocumentAssociation':{},
-    './AdminPortalShared':{BusinessTable,usePortalRead:()=>({data:{documents:saved},refresh(){}})},
+    './AdminPortalShared':{BusinessTable,usePortalRead:()=>({data:{documents:[...historical,...saved]},refresh(){}})},
     '../lib/documentOcr.browser':{
       readDocumentInBrowser:async file=>{assert.equal(file,source);return batch;},
       splitDocumentPdf:async (file,from,to)=>{

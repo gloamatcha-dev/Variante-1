@@ -202,6 +202,8 @@ export async function POST(request:Request) {
       });
       if(result.error){
         if(result.error.code==='42501')return json({error:'Für diese Aktion fehlt die Berechtigung.'},403);
+        if(result.error.message.includes('expense_receipt_historical_expense_active'))
+          return json({error:'Zu dieser Rechnung besteht noch eine aktive Ausgabe. Bitte die vorhandene Ausgabe zuordnen oder zuerst deren Buchung prüfen.'},409);
         if(result.error.message.includes('expense_receipt_matching_expense'))
           return json({error:'Für Datum und Betrag gibt es bereits eine Ausgabe ohne Beleg. Bitte prüfe und wähle die vorhandene Position.'},409);
         if(result.error.code==='23505')
@@ -269,7 +271,7 @@ export async function POST(request:Request) {
           try{
             const digest=await hashPrivatePdf(row.storage_path);
             const canonical=await admin.from('documents').select('id,kind,storage_path').eq('file_sha256',digest).maybeSingle();
-            if(canonical.error)return pending();
+            if(canonical.error&&canonical.error.code!=='PGRST116')return pending();
             const copy=canonical.data;
             if(copy&&uuid(copy.id)&&copy.id!==row.id&&copy.kind===row.kind&&copy.storage_path===`${copy.id}/original.pdf`&&
               await hashPrivatePdf(copy.storage_path)===digest)verifiedHash=digest;
@@ -340,17 +342,6 @@ export async function POST(request:Request) {
       return json({ok:true,state:matches.length>1?'ambiguous':match?'unique':'none',
         suggestion:matches.length===1&&match&&!('reserved' in match&&match.reserved)?{id:match.id,kind:match.kind}:null});
     }
-    if(action==='restore_document'&&!multipart){
-      if(write.identity.role!=='owner')return json({error:'Nur der Owner darf historische Belege wiederherstellen.'},403);
-      if(!uuid(input.id))return json({error:'Ungültiger Beleg.'},400);
-      const result=await admin.rpc('admin_restore_document_v1',{actor,target:input.id});
-      if(!result.error&&result.data===input.id)return json({ok:true,id:result.data});
-      if(result.error?.code==='42501')return json({error:'Nur der Owner darf historische Belege wiederherstellen.'},403);
-      if(result.error?.code==='P0002')return json({error:'Der Beleg wurde nicht gefunden. Bitte die Liste aktualisieren.'},404);
-      if(result.error?.message==='document_cleanup_pending')return json({error:'Für diesen Beleg läuft ein Löschvorgang.'},409);
-      if(result.error?.message==='document_restore_original_missing')return json({error:'Wiederherstellung nicht möglich. Das private Original fehlt.'},409);
-      return json({error:'Wiederherstellung konnte nicht bestätigt werden. Bitte aktualisieren.'},503);
-    }
     if(action==='create_document'||action==='confirm_document'){
       if(!kinds.includes(String(input.kind)))return json({error:'Ungültige Belegart.'},400);
       let fields:ReturnType<typeof metadata>;
@@ -402,21 +393,7 @@ export async function POST(request:Request) {
           const removal=await admin.storage.from(bucket).remove([storage_path]).catch(()=>null);
           if(!removal||removal.error)console.error('Document upload cleanup failed', {documentId:id});
         }
-        if(code==='23505'){
-          const existing=await readPortalPages(admin,'documents',q=>q,'id','id,archived_at,cleanup_operation_id,file_sha256,issuer,invoice_number').catch(()=>[]);
-          const normalize=(value:unknown)=>typeof value==='string'?value.trim().toLowerCase():null;
-          const matches=existing.filter(row=>(file_sha256&&row.file_sha256===file_sha256)||
-            (fields.issuer&&fields.invoice_number&&normalize(row.issuer)===normalize(fields.issuer)&&
-              normalize(row.invoice_number)===normalize(fields.invoice_number)));
-          const previous=matches.length===1?matches[0]:null;
-          if(previous?.archived_at)return json({
-            error:'Diese Rechnung liegt bereits unter den historischen Dokumentnachweisen. Ein Owner kann das vorhandene Original wiederherstellen. Eine stornierte Ausgabe bleibt storniert.',
-            ...(write.identity.role==='owner'&&!previous.cleanup_operation_id?{archivedDocumentId:previous.id}:{}),
-          },409);
-          return json({error:matches.length>1
-            ?'Datei und Rechnungsdaten passen zu unterschiedlichen vorhandenen Belegen. Bitte prüfe die Dokumente.'
-            :'Dieser Beleg ist bereits erfasst. Bitte prüfe den vorhandenen Beleg.'},409);
-        }
+        if(code==='23505')return json({error:'Dieser Beleg ist bereits im aktiven Dokumentenbestand erfasst.'},409);
         if(code==='42501')return json({error:'Für das Speichern fehlt die Berechtigung.'},403);
         if(code==='23514'&&saved.error.message.includes('admin_activity_log'))
           return json({error:'Der Beleg wurde zurückgenommen, weil der Audit-Eintrag nicht gespeichert werden konnte.'},503);

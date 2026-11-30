@@ -1,3 +1,4 @@
+import {sampleDocumentPdf} from '../helpers/sampleDocumentPdf.mjs';
 import {createServer} from 'vite';
 import {spawn} from 'node:child_process';
 import {writeFileSync,mkdtempSync,readFileSync,readdirSync} from 'node:fs';
@@ -57,19 +58,8 @@ try{
   const viewport=(width,height)=>cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   const open=async page=>{await cdp('Page.navigate',{url:'http://127.0.0.1:39287/'+page});await sleep(450);};
   const capture=async name=>{const result=await cdp('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
-    writeFileSync('../gloa-save-'+name+'.png',Buffer.from(result.data,'base64'));};
+    writeFileSync('../gloa-reentry-'+name+'.png',Buffer.from(result.data,'base64'));};
   const click=(label,row)=>run("(()=>{const root="+(row?"[...document.querySelectorAll('tr')].find(el=>el.innerText.includes("+JSON.stringify(row)+"))":"document")+";const b=[...root.querySelectorAll('button')].find(el=>el.textContent.trim()==="+JSON.stringify(label)+");if(!b)throw Error('Button missing');b.click();})()");
-  function samplePdf(){
-    const lines=['Rechnung','Vistaprint B.V.','Rechnungsnummer: WEB-9238751401','Rechnungsdatum: 06.09.2026','Nettobetrag: 65,39 EUR','Umsatzsteuer: 12,43 EUR','Gesamtbetrag: 77,82 EUR'];
-    const content='BT /F1 14 Tf 50 750 Td '+lines.map((line,i)=>(i?'0 -22 Td ':'')+'('+line+') Tj').join('\n')+' ET\n';
-    const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>','<< /Length '+content.length+' >>\nstream\n'+content+'endstream'];
-    let source='%PDF-1.4\n';
-    const offsets=objects.map((object,index)=>{const offset=source.length;source+=(index+1)+' 0 obj\n'+object+'\nendobj\n';return offset;});
-    return Buffer.from(source+'xref\n0 6\n0000000000 65535 f \n'+offsets.map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('')+
-      'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+source.length+'\n%%EOF\n').toString('base64');
-  }
   const field=(name,value)=>run(`(()=>{const e=document.querySelector('[name="'+${JSON.stringify(name)}+'"]');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   const confirm=()=>run("document.querySelector('[name=confirmed]').click()");
   await viewport(1440,960);await open('docs');
@@ -77,10 +67,13 @@ try{
   await wait("!!document.querySelector('.finance-dashboard-facts dd')");
   const before=await run("Number(document.querySelector('.finance-dashboard-facts dd').textContent)");
   await click('Dokument erfassen');
-  const pdf=samplePdf();
-  await run(`(()=>{const control=document.querySelector('input[type=file]'); const data=new DataTransfer();
-    data.items.add(new File([Uint8Array.from(atob('${pdf}'),c=>c.charCodeAt(0))],'local-fixture.pdf',{type:'application/pdf'}));
-    control.files=data.files;control.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  async function uploadPdf(invoiceNumber){
+    const pdf=sampleDocumentPdf(invoiceNumber).toString('base64');
+    await run(`(()=>{const control=document.querySelector('input[type=file]'); const data=new DataTransfer();
+      data.items.add(new File([Uint8Array.from(atob('${pdf}'),c=>c.charCodeAt(0))],'local-fixture.pdf',{type:'application/pdf'}));
+      control.files=data.files;control.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  }
+  await uploadPdf('WEB-9238751401');
   await wait("document.querySelector('[name=invoiceNumber]')?.value==='WEB-9238751401'");
   await field('title','Speichertest aus PDF');
   await field('direction','expense');
@@ -115,6 +108,27 @@ try{
   await has('Dokument gespeichert. Es ist im aktiven Bestand verfügbar.');
   await wait(`Number(document.querySelector('.finance-dashboard-facts dd')?.textContent)===${before+2}`);
   console.log('Browser PDF, OCR, correction, retry, count, reload and image without recognized fields PASS');
+  for(let cycle=1;cycle<=3;cycle++){
+    const title='Vistaprint Browserzyklus '+cycle;
+    await click('Dokument erfassen');
+    await uploadPdf('0238751401');
+    await wait("document.querySelector('[name=invoiceNumber]')?.value==='0238751401' && document.querySelector('[name=grossCents]')?.value==='77,82'");
+    await field('title',title);
+    await field('direction','expense');
+    await confirm();
+    await click('Dokument speichern');
+    await has('Dokument gespeichert. Es ist im aktiven Bestand verfügbar.');
+    await wait(`Number(document.querySelector('.finance-dashboard-facts dd')?.textContent)===${before+3}`);
+    await cdp('Page.reload');await has(title);
+    await wait(`Number(document.querySelector('.finance-dashboard-facts dd')?.textContent)===${before+3}`);
+    await run(`[...document.querySelectorAll('tr')].find(row=>row.innerText.includes(${JSON.stringify(title)})).querySelector('td:last-child button:last-child').click()`);
+    await wait("!!document.querySelector('dialog[open] button[value=document_only]')");
+    await run("document.querySelector('dialog button[value=document_only]').click()");
+    await has('Dokument wurde gelöscht.');
+    await wait(`Number(document.querySelector('.finance-dashboard-facts dd')?.textContent)===${before+2}`);
+    await wait(`![...document.querySelectorAll('tr')].some(row=>row.innerText.includes(${JSON.stringify(title)}))`);
+    console.log('Browser Vistaprint/OCR cycle '+cycle+' PASS');
+  }
 
 }finally{ws?.close();browser.kill();await Promise.race([vite.close(),sleep(1500)]);}
 process.exit(0);

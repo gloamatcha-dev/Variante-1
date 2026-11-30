@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { uuid } from '../lib/adminPortalModel.ts';
+import {sampleDocumentPdf} from './helpers/sampleDocumentPdf.mjs';
 import {financeRouteHandlers,emptyDashboardQuery} from './helpers/dashboardFinanceRoutes.mjs';
 import { summarizeExpenseEvidence } from '../lib/adminFinanceOverview.ts';
 import { buildFinanceSummary } from '../lib/financeSummary.ts';
@@ -354,8 +355,10 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
           const result=exec(`select to_jsonb(public.admin_discardable_archived_documents_v1(array[${args.ids.map(quote).join(',')}]::uuid[]))`);
           return {data:JSON.parse(result),error:null};
         }
-        if(['admin_accounting_document_v1','admin_restore_document_v1'].includes(name)){
-          const values=name==='admin_restore_document_v1'?[args.actor,args.target]:[args.p_actor,args.p_action,JSON.stringify(args.p)];
+        if(['admin_accounting_document_v1','admin_assign_expense_receipt_v1'].includes(name)){
+          const values=name==='admin_assign_expense_receipt_v1'
+            ? [args.p_actor,args.p_document,args.p_expense,args.p_category,args.p_order,JSON.stringify(args.p_expected)]
+            : [args.p_actor,args.p_action,JSON.stringify(args.p)];
           const result=query(`select public.${name}(${values.map(quote).join(',')})`);
           if(result.status===0&&args.p_action==='create'&&browserListIds.length)browserListIds.push(result.stdout.trim());
           return result.status===0?{data:result.stdout.trim(),error:null}:{error:{
@@ -457,7 +460,7 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
       ('${vista}','expense_receipt','Vistaprint','2026-09-06','0238751401',7782,6539,1243,'EUR',null,'${objectPath(vista)}','${'b'.repeat(64)}'),
       ('${secondVista}','expense_receipt','Vistaprint zweite Rechnung','2026-09-08','0238805160',3494,2936,558,'EUR','paid','${objectPath(secondVista)}','${'c'.repeat(64)}');
       insert into storage.objects values ('gloa-finance-documents','${objectPath(vista)}'),('gloa-finance-documents','${objectPath(secondVista)}');`);
-    const vistaBytes=Buffer.from('%PDF-1.4\n% Vistaprint invoice 0238751401 (synthetic)\n%%EOF\n');
+    const vistaBytes=sampleDocumentPdf('0238751401');
     files.set(objectPath(vista),vistaBytes);
     exec(`update documents set issuer='Vistaprint B.V.',payment_status='paid',file_sha256='${createHash('sha256').update(vistaBytes).digest('hex')}' where id='${vista}'`);
     const mistaken=exec(expenseFrom(vista,7782,1243,'2026-09-06'));
@@ -663,7 +666,7 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
         check(length(metadata::text)<=1024) not valid;
       create unique index document_save_checksums on documents(file_sha256)
         where id::text not like '00000000-0000-4000-8000-0000000000%';
-      create unique index document_save_invoice_identity
+      create unique index documents_invoice_identity
         on documents(lower(btrim(issuer)),lower(btrim(invoice_number)))
         where issuer is not null and invoice_number is not null and invoice_number<>'R-10';
     `);
@@ -679,7 +682,7 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
 
     const archivedDuplicate=await uploadDocument(receipt('0238751401'),pdf('Vistaprint rescan'));
     assert.equal(archivedDuplicate.status,409);
-    assert.equal((await archivedDuplicate.json()).archivedDocumentId,vista);
+    assert.match((await archivedDuplicate.json()).error,/bereits/);
     assert.equal(files.size,beforeSave);
     console.log('Baseline archived Vistaprint: PostgreSQL 23505 on normalized issuer and invoice number');
 
@@ -722,14 +725,13 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
 
     assert.deepEqual(await (await remove(documentId)).json(),{ok:true,archived:true,expenseCancelled:false});
     assert.equal((await uploadDocument(large,pdf('large'))).status,409);
-    assert.equal((await sendDocument('restore_document',{id:documentId})).status,200);
+    assert.equal(exec(`select public.admin_restore_document_v1('${actor}','${documentId}')`),documentId);
 
     const repeat=await uploadDocument(large,pdf('large'));
     assert.equal(repeat.status,409);
     assert.equal(files.size,beforeSave+1);
     assert.equal((await uploadDocument(receipt('0238751401'),pdf('rescan after fix'))).status,409);
-    const restored=await sendDocument('restore_document',{id:vista});
-    assert.equal(restored.status,200,JSON.stringify(await restored.clone().json()));
+    assert.equal(exec(`select public.admin_restore_document_v1('${actor}','${vista}')`),vista);
     assert.equal(exec(`select archived_at is null from documents where id='${vista}'`),'t');
     const vistaOriginal=await sendDocument('download',{id:vista});
     assert.equal(vistaOriginal.status,200);
@@ -742,6 +744,95 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     assert.equal(expenseKeys(),financeBeforeSave);
     assert.deepEqual(totals().slice(0,7),[67780,67780,67780,9184,48452,19328,22]);
 
+
+    // Older synthetic cleanup scenarios intentionally share hashes and, in
+    // one case, an invoice identity. Put those fixtures into the archive
+    // before installing the production active-only indexes.
+    exec(`
+      drop index document_save_checksums;
+      drop index test_document_checksum;
+      update documents set archived_at=clock_timestamp() where id in (
+        select id from (
+          select id,row_number() over(partition by file_sha256 order by id) as occurrence
+          from documents where archived_at is null and file_sha256 is not null
+        ) duplicates where occurrence>1
+      );
+      update documents set archived_at=clock_timestamp() where id in (
+        select id from (
+          select id,row_number() over(partition by lower(btrim(issuer)),lower(btrim(invoice_number)) order by id) as occurrence
+          from documents where archived_at is null and issuer is not null and invoice_number is not null
+        ) duplicates where occurrence>1
+      );
+    `);
+    exec(sql('20261130222308_document_reentry_after_removal.sql'));
+    assert.equal(exec("select to_regprocedure('public.admin_restore_document_v1(uuid,uuid)') is null"),'t');
+    assert.deepEqual(await (await remove(vista)).json(),{ok:true,archived:true,expenseCancelled:false});
+    assert.equal(expenseKeys(),financeBeforeSave);
+    const countActive=()=>Number(exec('select count(*) from documents where archived_at is null'));
+    const effectiveGross=()=>Number(exec("select sum(gross_cents) from business_expenses where not accounting_is_cancelled_v1('business_expense',id)"));
+    const baseActive=countActive(),baseGross=effectiveGross();
+    const archivedIds=new Set([vista]);
+    const createdExpenses=new Set();
+    const assignExplicit=(id,expenseId=null)=>sendDocument('assign_expense_receipt',{
+      id,expenseId,confirmed:true,category:'general',expected:{gross:7782,tax:1243,date:'2026-09-06'},
+    });
+    let previouslyLinkedId;
+    for(let cycle=1;cycle<=3;cycle++){
+      const beforeUpload=expenseKeys();
+      const entry=receipt('0238751401','Vistaprint Zyklus '+cycle);
+      const response=await uploadDocument(entry,vistaBytes);
+      assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
+      const {documentId:nextId}=await response.json();
+      assert.equal(archivedIds.has(nextId),false);
+      assert.equal(countActive(),baseActive+1);
+      assert.equal(expenseKeys(),beforeUpload);
+      assert.equal(exec(`select count(*) from document_links where document_id='${nextId}'`),'0');
+      const revision=await sendDocument('update_document',{...entry,id:nextId,title:entry.title+' geprüft'});
+      assert.equal(revision.status,200,JSON.stringify(await revision.clone().json()));
+      const object=await sendDocument('download',{id:nextId});
+      assert.equal(object.status,200);
+      assert.deepEqual(Buffer.from(await object.arrayBuffer()),vistaBytes);
+      assert.equal((await uploadDocument({...entry,invoiceNumber:'DIFFERENT'},vistaBytes)).status,409);
+      assert.equal((await uploadDocument(entry,pdf('same invoice with other scan'))).status,409);
+      assert.equal((await assignExplicit(nextId,mistaken)).status,400);
+      if(previouslyLinkedId){
+        const blocked=await assignExplicit(nextId);
+        assert.equal(blocked.status,409);
+        assert.match((await blocked.json()).error,/noch eine aktive Ausgabe/);
+        assert.deepEqual(await (await remove(previouslyLinkedId,'correct_expense')).json(),
+          {ok:true,archived:true,expenseCancelled:true});
+        assert.equal(effectiveGross(),baseGross);
+      }
+      const assigned=await assignExplicit(nextId);
+      assert.equal(assigned.status,200,JSON.stringify(await assigned.clone().json()));
+      const {id:expenseId}=await assigned.json();
+      assert.equal(createdExpenses.has(expenseId)||expenseId===mistaken||expenseId===legitimate,false);
+      createdExpenses.add(expenseId);
+      assert.equal((await (await assignExplicit(nextId)).json()).id,expenseId);
+      assert.equal(effectiveGross(),baseGross+7782);
+      assert.equal(exec(`select count(*) from document_links where document_id='${nextId}' and subject_id='${expenseId}'`),'1');
+      if(cycle===1){
+        assert.deepEqual(await (await remove(nextId)).json(),{ok:true,archived:true,expenseCancelled:false});
+        previouslyLinkedId=nextId;
+        assert.equal(effectiveGross(),baseGross+7782);
+      }else{
+        assert.deepEqual(await (await remove(nextId,'correct_expense')).json(),
+          {ok:true,archived:true,expenseCancelled:true});
+        previouslyLinkedId=undefined;
+        assert.equal(effectiveGross(),baseGross);
+      }
+      archivedIds.add(nextId);
+      assert.equal(countActive(),baseActive);
+      assert.ok(files.has(objectPath(nextId)));
+      assert.equal(exec(`select count(*) from document_links where document_id='${nextId}' and subject_id='${expenseId}'`),'1');
+      console.log('Vistaprint removal/re-entry cycle '+cycle+' PASS');
+    }
+    assert.equal(exec(`select count(*) from documents where archived_at is not null and invoice_number='0238751401'`),'4');
+    assert.equal(exec(`select count(*) from business_expenses where id in (${[mistaken,legitimate,...createdExpenses].map(quote).join(',')})
+      and accounting_is_cancelled_v1('business_expense',id)`),'5');
+    assert.equal(exec(`select count(*) from document_links where document_id='${vista}' and subject_id='${mistaken}'`),'1');
+    assert.equal(effectiveGross(),baseGross);
+    const financeAfterReentry=expenseKeys();
 
     const saveBrowserScript=process.env.GLOA_DOCUMENT_SAVE_BROWSER_SCRIPT;
     if(saveBrowserScript){
@@ -762,7 +853,7 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
         const child=spawn(process.execPath,[saveBrowserScript,String(bridge.address().port)],{env:process.env,stdio:'inherit',windowsHide:true});
         const result=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
         assert.equal(result,0);
-        assert.equal(expenseKeys(),financeBeforeSave);
+        assert.equal(expenseKeys(),financeAfterReentry);
       }finally{await new Promise(resolve=>bridge.close(resolve));}
     }
     }

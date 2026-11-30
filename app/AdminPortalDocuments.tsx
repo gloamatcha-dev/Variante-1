@@ -48,7 +48,6 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
   const {data,error,refresh}=usePortalRead('/api/admin/documents',{action:'list'});
   const [selectedId,setSelectedId]=useState<string|null>(null),[form,setForm]=useState(false);
   const [notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
-  const [restoreId,setRestoreId]=useState<string|null>(null);
   const [confirmedSingle,setConfirmedSingle]=useState(false);
   const [filters,setFilters]=useState(defaultDocumentFilters);
   const [page,setPage]=useState(1);
@@ -108,8 +107,8 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       <span aria-hidden="true">🗑︎</span> {row.archived_at&&expenseDocumentIds.has(row.id)?'Ausgabe korrigieren':'Dokument entfernen'}
     </button>;
   const cards=(ocrReview?.documents??[]).map(part=>({part,status:documentCardStatus(
-    part.review.fields,partDigests[part.from],Array.isArray(data?.documents)&&!error?allDocs:null,
-    savedParts[part.from],partFailures[part.from],selectedPart?.from===part.from,
+    part.review.fields,partDigests[part.from],Array.isArray(data?.documents)&&!error?docs:null,
+    removedIds.includes(savedParts[part.from])?undefined:savedParts[part.from],partFailures[part.from],selectedPart?.from===part.from,
   )}));
   const pageMatches=(from:number)=>cards.find(card=>card.part.from===from)?.status;
   const savedCount=new Set(cards.flatMap(({status})=>'id' in status?[status.id]:[])).size;
@@ -138,7 +137,6 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       if(action==='create_document'||action==='update_document') documentAmountsToCents(values);
       if(action==='create_document'){
         values.set('action','confirm_document');
-        setRestoreId(null);
         let failure:'error'|'check'='error';
         try{
           const response=await fetch(endpoint,{method:'POST',body:values});
@@ -148,7 +146,6 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
               failure='check';
               refresh();
             }
-            if(response.status===409&&typeof result.archivedDocumentId==='string')setRestoreId(result.archivedDocumentId);
             throw Error(result.error??'Speichern fehlgeschlagen.');
           }
           setSelectedId(result.documentId);
@@ -172,18 +169,6 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       }
       setNotice(action==='create_document'?'Dokument gespeichert. Es ist im aktiven Bestand verfügbar.':'Gespeichert.');refresh();
     },action==='update_document'?setMetadataError:setNotice);}finally{submittingPart.current=false;}
-  }
-  async function restoreDocument(id:string){
-    if(!window.confirm('Vorhandenes Original in den aktiven Bestand zurückholen? Stornierte Ausgaben bleiben storniert.'))return;
-    await perform(async()=>{
-      const result=await portalRequest(endpoint,{action:'restore_document',id});
-      if(result.id!==id)throw Error('Die Wiederherstellung wurde nicht bestätigt.');
-      setRestoreId(null);
-      setForm(false);
-      setSelectedId(historical?null:id);
-      setNotice('Dokument wiederhergestellt. Es ist im aktiven Bestand verfügbar.');
-      refresh();
-    });
   }
   function resetPartForm(form:HTMLFormElement){
     form.reset();
@@ -271,14 +256,12 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
   return <>
     <div className="portal-section-head"><h2>{historical?'Historische Dokumentnachweise':'Geschäftsdokumente'}</h2><div className="finance-document-actions">
       <button type="button" onClick={refresh}>Aktualisieren</button>
-      {!historical&&<button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setConfirmedSingle(false);setRestoreId(null);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>}
+      {!historical&&<button type="button" disabled={busy} onClick={()=>{extractedFields.current={};setSelectedPdf(null);setSelectedPart(null);setSavedParts({});setPartFailures({});setPartDigests({});setOcrReview(null);setConfirmedSingle(false);setOcrContext('');setExtractionNotice('');setForm(v=>!v);}}>{form?'Abbrechen':'Dokument erfassen'}</button>}
     </div></div>
     {notice&&<p role="status">{notice}</p>}
-    {restoreId&&form&&data?.canCleanup===true&&<button type="button" disabled={busy} onClick={()=>void restoreDocument(restoreId)}>Vorhandenes Original wiederherstellen</button>}
     {form&&<form className="portal-form admin-data-card" aria-label="Rechnung oder Dokument hochladen" onInput={event=>{
       const confirmation=event.currentTarget.elements.namedItem('confirmed');
       if(confirmation instanceof HTMLInputElement&&event.target!==confirmation) confirmation.checked=false;
-      setRestoreId(null);
     }} onInvalid={event=>{
       const control=event.target;
       if(control instanceof HTMLSelectElement&&control.name==='direction')setNotice('Bitte die Belegrichtung auswählen.');
@@ -323,12 +306,11 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
           <div className="portal-invoice-grid">{cards.map(({part,status})=>{
             const {fields}=part.review;
             const stored='id' in status;
-            const archived=stored&&allDocs.some(row=>row.id===status.id&&row.archived_at);
             const label={review:'Zur Prüfung',editing:'In Bearbeitung',saved:'Gespeichert',existing:'Bereits vorhanden',error:'Fehler',check:'Status prüfen'}[status.state];
             return <article key={part.from} className="portal-invoice-card" aria-label={'Rechnung '+(fields.invoiceNumber??'ohne Nummer')}>
               <h3>Rechnung {fields.invoiceNumber??'–'}</h3>
               <span className={'portal-invoice-status portal-invoice-status--'+status.state}>
-                {stored&&<span aria-hidden="true">✓ </span>}{archived?'Historischer Nachweis':label}
+                {stored&&<span aria-hidden="true">✓ </span>}{label}
               </span>
               <dl className="portal-facts">
                 <div><dt>PDF-Seiten</dt><dd>{part.from===part.to?part.from:part.from+'–'+part.to}</dd></div>
@@ -337,8 +319,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
                 <div><dt>Umsatzsteuer</dt><dd>{documentAmount(fields.taxCents,fields.currency)}</dd></div>
                 <div><dt>Brutto</dt><dd>{documentAmount(fields.grossCents,fields.currency)}</dd></div>
               </dl>
-              {archived?<p className="portal-note">Ein Owner kann das vorhandene Original unter Auswertungen → Historische Dokumentnachweise wiederherstellen.</p>
-                :stored?<><button type="button" onClick={()=>setSelectedId(status.id)}>Gespeicherten Beleg öffnen</button>
+              {stored?<><button type="button" onClick={()=>setSelectedId(status.id)}>Gespeicherten Beleg öffnen</button>
                 <p className="portal-note">Belegreferenz {status.id}</p></>
                 :selectedPdf&&fields.invoiceNumber&&<button type="button" disabled={busy||selectedPart?.from===part.from}
                   onClick={event=>{if(event.currentTarget.form)void selectPdfPart(event.currentTarget.form,selectedPdf,part);}}>Rechnung prüfen</button>}
@@ -461,8 +442,8 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
         {cleanupDocument.issued_on?<> · {date(cleanupDocument.issued_on)}</>:null}
         {cleanupDocument.gross_cents!=null?<> · {documentAmount(cleanupDocument.gross_cents,cleanupDocument.currency)}</>:null}</p>
       <p id="document-cleanup-description">{expenseDocumentIds.has(cleanupDocument.id)
-        ? 'Die reine Dokumentenentfernung lässt die Ausgabe bestehen. Mit der Finanzkorrektur bestätigst du, dass die zugehörige GLOA-Ausgabe fehlerhaft ist und storniert werden soll. Geschützte Originale bleiben im Archiv.'
-        : 'Das Dokument wird endgültig gelöscht, wenn es ungenutzt und löschbar ist. Andernfalls bleibt es geschützt im Archiv.'}</p>
+        ? 'Die reine Dokumentenentfernung lässt die Ausgabe bestehen. Mit der Finanzkorrektur bestätigst du, dass die zugehörige GLOA-Ausgabe fehlerhaft ist und storniert werden soll. Geschützte Originale bleiben im Archiv. Du kannst dieselbe Rechnung anschließend neu erfassen.'
+        : 'Das Dokument wird endgültig gelöscht, wenn es ungenutzt und löschbar ist. Andernfalls bleibt es geschützt im Archiv. Du kannst dieselbe Rechnung anschließend neu erfassen.'}</p>
       {cleanupError&&<p role="alert">{cleanupError}</p>}
       <form onSubmit={async event=>{
         event.preventDefault();
@@ -500,8 +481,6 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       {selected&&<>
         <AdminDocumentFacts row={selected}/>
         {cancelledDocumentIds.has(String(selected.id))&&<p>Ausgabe storniert</p>}
-        {historical&&selected.archived_at&&!cleanupPending&&typeof selected.file_sha256==='string'&&
-          <button type="button" disabled={busy} onClick={()=>void restoreDocument(String(selected.id))}>Vorhandenes Original wiederherstellen</button>}
         {Boolean(selected.archived_at)&&<p>Archiviert am {date(String(selected.archived_at).slice(0,10))}. Original und Verknüpfungen bleiben erhalten.</p>}
         {cleanupPending&&<p>Löschung offen. Zuordnung und Bearbeitung sind gesperrt.</p>}
         {deleteButton(selected)}
