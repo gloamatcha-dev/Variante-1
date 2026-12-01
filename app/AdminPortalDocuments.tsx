@@ -153,6 +153,7 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       if(action==='create_document'||action==='update_document') documentAmountsToCents(values);
       if(action==='create_document'){
         values.set('action','confirm_document');
+        values.set('kind','expense_receipt');
         let failure:'error'|'check'='error';
         try{
           const response=await fetch(endpoint,{method:'POST',body:values});
@@ -371,7 +372,6 @@ export function AdminPortalDocuments({historical=false}:{historical?:boolean}={}
       <div className="portal-invoice-fields" hidden={requiresPart&&!selectedPart}>
       <MetadataFields/>
       <p>Leere Betragsfelder bedeuten unbekannt. 0,00 ist ein ausdrücklicher Nullbetrag. OCR-Vorschläge bleiben bis zur Admin-Bestätigung ungeprüft.</p>
-      <label>Art<select name="kind">{['expense_receipt','gloa_invoice','stripe_receipt','b2b_document','other'].map(v=><option key={v} value={v}>{label(v)}</option>)}</select></label>
       <label>Steuersatz laut Beleg (%)<input name="taxRate" inputMode="decimal" maxLength={5}/></label>
       <label>Leistungsdatum, falls belegt<input name="serviceOn" type="date"/></label>
       <label>Zahlungsangabe am Beleg<input name="paymentHint" maxLength={200}/></label>

@@ -838,6 +838,9 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
     const saveBrowserScript=process.env.GLOA_DOCUMENT_SAVE_BROWSER_SCRIPT;
     if(saveBrowserScript){
       browserListIds=[documentId,vista,secondVista];
+      const existingKinds=()=>exec('select json_object_agg(id,kind order by id) from documents where id in ('+
+        [documentId,vista,secondVista].map(quote).join(',')+')');
+      const kindsBeforeBrowserSave=existingKinds();
       const bridge=createHttpServer(async(req,res)=>{
         try{
           const chunks=[];
@@ -855,6 +858,9 @@ test('transaction links a saved receipt exactly once and exposes the expense thr
         const result=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
         assert.equal(result,0);
         assert.equal(expenseKeys(),financeAfterReentry);
+        assert.equal(existingKinds(),kindsBeforeBrowserSave);
+        assert.equal(exec("select count(*) from documents where kind='expense_receipt' and title in "+
+          "('Speichertest aus PDF','Bildbeleg ohne OCR')"),'2');
       }finally{await new Promise(resolve=>bridge.close(resolve));}
     }
     }

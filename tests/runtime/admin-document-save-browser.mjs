@@ -67,6 +67,7 @@ try{
   await wait("!!document.querySelector('.finance-dashboard-facts dd')");
   const before=await run("Number(document.querySelector('.finance-dashboard-facts dd').textContent)");
   await click('Dokument erfassen');
+  if(await run("!!document.querySelector('form [name=kind]')"))throw Error('Manual intake still exposes the document type');
   async function uploadPdf(invoiceNumber){
     const pdf=sampleDocumentPdf(invoiceNumber).toString('base64');
     await run(`(()=>{const control=document.querySelector('input[type=file]'); const data=new DataTransfer();

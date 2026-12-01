@@ -57,6 +57,7 @@ async function exerciseCards(bytes, expected){
       async rpc(name,args){
         assert.equal(name,'admin_accounting_document_v1');
         assert.equal(args.p_action,'create');
+        assert.equal(args.p.kind,'expense_receipt');
         if(failure) return {error:{code:failure}};
         saved.push(args.p);return{data:args.p.id};
       },
@@ -69,11 +70,10 @@ async function exerciseCards(bytes, expected){
     checked=false;
     dispatchEvent(){}
   }
-  const controls=Object.fromEntries(['title','kind','file','direction','confirmed','note',...Object.keys(preview.fieldsForReview)].map(name=>[name,new Input()]));
+  const controls=Object.fromEntries(['title','file','direction','confirmed','note',...Object.keys(preview.fieldsForReview)].map(name=>[name,new Input()]));
   controls.note.tagName='TEXTAREA';
   const form={elements:{namedItem:key=>controls[key]},reset(){
     for(const input of Object.values(controls)){input.value='';input.checked=false;}
-    controls.kind.value='expense_receipt';
   }};
   form.reset();
   function formData(){
@@ -120,6 +120,7 @@ async function exerciseCards(bytes, expected){
   const submit=()=>find(render(),node=>node.type==='form'&&node.props['aria-label']).props.onSubmit({preventDefault(){},currentTarget:form});
   button(render(),'Dokument erfassen').props.onClick();
   controls.file.value=source;
+  assert.equal(find(render(),node=>node.props.name==='kind'),undefined);
   const fileInput=find(render(),node=>node.type==='input'&&node.props.name==='file');
   fileInput.props.onChange({currentTarget:{files:[source],form}});
   if (expected) {
