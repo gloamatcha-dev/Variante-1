@@ -1,4 +1,5 @@
 import {readPortalPages} from '../../../../lib/adminPortalRead.ts';
+import {readManualB2bOrderStates} from "../../../../lib/manualB2bOrderState.ts";
 import {getOrderShippingDue} from '../../../../lib/shippingDue';
 import { getSupabaseAdmin } from "../../../../lib/supabaseAdmin";
 import { requireAdminIdentity } from "../../../../lib/adminActionRoute.ts";
@@ -89,15 +90,16 @@ export async function POST(request: Request): Promise<Response> {
   const { from, to } = ordersPageRange(query);
 
   // ── The page itself ────────────────────────────────────────────────
-  let rows = supabase.from("orders").select(ORDER_LIST_COLUMNS, { count: "exact" });
+  const refundFilter=['refund_pending','partially_refunded','refunded'].includes(String(rawPortal.refund));
+  const useEffectiveStatus=query.payment!=="all"||query.fulfillment!=="all"||refundFilter;
+  let rows = supabase.from(useEffectiveStatus?"admin_sales_order_status":"orders").select(ORDER_LIST_COLUMNS+",manual_b2b", { count: "exact" });
   if (query.status !== "all") rows = rows.eq("status", query.status);
-  if (query.payment !== "all") rows = rows.eq("payment_status", query.payment);
-  if (query.fulfillment !== "all") rows = rows.eq("fulfillment_status", query.fulfillment);
+  if (query.payment !== "all") rows = rows.eq("sales_payment_status", query.payment);
+  if (query.fulfillment !== "all") rows = rows.eq("sales_fulfillment_status", query.fulfillment);
   if (query.fulfillment === "unfulfilled" && !query.search) rows = rows.eq("historical_payment_unverified", false);
   if (query.search && /^[0-9a-f-]{36}$/i.test(query.search)) rows = rows.eq("id", query.search);
   else if (query.search) {
-    // The three fields the operator actually searches by: order number,
-    // customer name and email.
+    // Search the stored order number, customer name, company and email.
     //
     // Name and email are read out of customer_snapshot rather than a
     // customers join, because the snapshot is what the order was placed
@@ -112,7 +114,8 @@ export async function POST(request: Request): Promise<Response> {
     rows = rows.or(
       `order_number.ilike.%${query.search}%,` +
       `customer_snapshot->>email.ilike.%${query.search}%,` +
-      `customer_snapshot->>name.ilike.%${query.search}%`
+      `customer_snapshot->>name.ilike.%${query.search}%,` +
+      `customer_snapshot->>company.ilike.%${query.search}%`
     );
   }
 
@@ -120,7 +123,7 @@ export async function POST(request: Request): Promise<Response> {
   if(rawPortal.channel==='b2c') rows=rows.eq('customer_type','private');
   if(typeof rawPortal.dateFrom==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(rawPortal.dateFrom))rows=rows.gte('created_at',rawPortal.dateFrom+'T00:00:00Z');
   if(typeof rawPortal.dateTo==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(rawPortal.dateTo))rows=rows.lte('created_at',rawPortal.dateTo+'T23:59:59Z');
-  if(['refund_pending','partially_refunded','refunded'].includes(String(rawPortal.refund)))rows=rows.eq('payment_status',rawPortal.refund);
+  if(refundFilter)rows=rows.eq('sales_payment_status',rawPortal.refund);
   let matchingDueIds:string[]|null=null;
   if(portalDue){
     const candidates=await readPortalPages(supabase,'orders',q=>portalDue==='shipped'?q.not('shipped_at','is',null):q.is('shipped_at',null).neq('status','cancelled').eq('historical_payment_unverified',false));
@@ -227,7 +230,7 @@ export async function POST(request: Request): Promise<Response> {
   // rows - our limit or its own max-rows - the exact count exceeds what
   // arrived and itemsCapped says so, instead of the page quietly showing
   // an order as smaller than it is.
-  const pageRows = (data as { id?: string }[] | null) ?? [];
+  const pageRows = (data as unknown as ({ id?: string; manual_b2b?: unknown })[] | null) ?? [];
   const pageIds = pageRows.map(r => r.id).filter((id): id is string => typeof id === "string");
 
   let itemSummaries: Record<string, unknown> = {};
@@ -286,15 +289,18 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
   const shippingDue:Record<string,unknown>={};
+  const manualStates = await readManualB2bOrderStates(supabase,pageRows.flatMap(row=>row.manual_b2b&&row.id?[row.id]:[]))
+    .catch(()=>null);
   await Promise.all(pageRows.map(async row=>{
-    if(typeof row.id==='string'){
+    if(typeof row.id==='string'&&!row.manual_b2b){
       try{shippingDue[row.id]=await getOrderShippingDue(row.id);}catch{shippingDue[row.id]=null;}
     }
   }));
   return Response.json(
     {
       shippingDue, orderTypes,
-      rows: pageRows as unknown[],
+      rows: pageRows.map(({manual_b2b,...row})=>({...row,manualB2b:Boolean(manual_b2b),
+        manualState:row.id?manualStates?.get(row.id)??null:null})),
       itemSummaries,
       itemsCapped,
       page: query.page,

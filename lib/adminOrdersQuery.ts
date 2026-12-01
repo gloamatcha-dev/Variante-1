@@ -206,7 +206,7 @@ export function customerFromSnapshot(snapshot: unknown): CustomerSummary {
   const joined = [str(s.first_name) || str(s.firstName), str(s.last_name) || str(s.lastName)]
     .filter(Boolean).join(" ");
   return {
-    name: str(s.name) || joined,
+    name: str(s.name) || joined || str(s.company),
     email: str(s.email),
   };
 }

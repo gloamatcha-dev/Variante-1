@@ -3,6 +3,7 @@ import {useState,type ReactNode} from 'react';
 import {BUSINESS_AREAS,COST_CATEGORIES,areaLabel} from '../lib/commercialCosts.ts';
 import {date,money,type PortalRow} from '../lib/adminPortalModel.ts';
 import type {AnalysisPeriod,Metrics} from '../lib/commercialAnalysis.ts';
+import type {manualB2bNetReporting} from '../lib/manualB2bNetReporting.ts';
 import {ReadState,usePortalRead} from './AdminPortalShared';
 import './commercial-finance.css';
 
@@ -15,6 +16,7 @@ type Report={
   months:({month:string}&Metrics)[]; categories:{label:string;amount:number|null}[];
   areas:{label:string;amount:number|null}[];segments:({area:string}&Metrics)[];
   comparison:{period:AnalysisPeriod;metrics:Metrics}|null;
+  manualB2b?:ReturnType<typeof manualB2bNetReporting>|null;
 };
 const german=new Intl.NumberFormat('de-DE',{maximumFractionDigits:1,signDisplay:'exceptZero'});
 const renderAmount=(value:number|null|undefined)=>typeof value==='number'?money(value):'Nicht erfasst';
@@ -59,6 +61,17 @@ export function CommercialFinanceReports({period,onPeriod,scopeControl,exportCon
       <dl className="commercial-kpis">{indicators.map(([key,label])=><div key={key}><dt>{label}</dt>
         <dd>{report.metrics[key]===null&&(key==='result'||key==='margin')?'Nicht berechenbar':renderAmount(report.metrics[key])}</dd></div>)}</dl>
       {report.otherCurrencies&&<p className="portal-note">Fremdwährungsbeträge sind einzeln im CSV enthalten.</p>}
+      {report.manualB2b&&<section className="commercial-panel commercial-tax">
+        <h3>Manuelle B2B-Aufträge</h3>
+        <p>Auftragswerte betroffener bestätigter Bestellungen. Zahlungseingänge und Erstattungen stehen separat im Journal.</p>
+        <dl>
+          <div><dt>Auftragsnetto</dt><dd>{renderAmount(report.manualB2b.orderNet)}</dd></div>
+          <div><dt>Auftragssteuer</dt><dd>{renderAmount(report.manualB2b.orderTax)}</dd></div>
+          <div><dt>Auftragsbrutto</dt><dd>{renderAmount(report.manualB2b.orderGross)}</dd></div>
+          <div><dt>Direkte Nettokosten</dt><dd>{report.manualB2b.directNet===null?'Nicht berechenbar':renderAmount(report.manualB2b.directNet)}</dd></div>
+          <div><dt>Deckungsbeitrag netto</dt><dd>{report.manualB2b.margin===null?'Nicht berechenbar':renderAmount(report.manualB2b.margin)}</dd></div>
+        </dl>
+      </section>}
       {typeof report.metrics.legacyFees==='number'&&<p className="portal-note">Separat erfasste Zahlungsgebühren aus dem alten Kostenmodell ({money(report.metrics.legacyFees)}) werden wegen möglicher Überschneidungen getrennt ausgewiesen.</p>}
       {report.comparison&&<Comparison current={report.metrics} previous={report.comparison}/>}
       <div className="commercial-grid">

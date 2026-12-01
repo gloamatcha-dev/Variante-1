@@ -2,7 +2,7 @@
 import {useState} from 'react';
 import {portalRequest,usePortalRead} from './AdminPortalShared';
 import {date,money,type PortalRow} from '../lib/adminPortalModel.ts';
-import {BASE_COST_CLASSES,COST_LABELS} from '../lib/directCostCoverage.ts';
+import {BASE_COST_CLASSES,COST_LABELS,costCoverageSubjectKey} from '../lib/directCostCoverage.ts';
 const STATES:Record<string,string>={captured:'ERFASST',confirmed_zero:'0 € BESTÄTIGT',not_applicable:'NICHT ANWENDBAR',confirmed_complete:'VOLLSTÄNDIG BESTÄTIGT',open:'OFFEN'};
 export function AdminCostCoverage({period,onChanged}:{period:PortalRow;onChanged?:()=>void}){
   const {data,error,refresh}=usePortalRead('/api/admin/cost-coverage',{action:'list',...period});
@@ -11,15 +11,25 @@ export function AdminCostCoverage({period,onChanged}:{period:PortalRow;onChanged
     event.preventDefault();const values=Object.fromEntries(new FormData(event.currentTarget));
     if(!window.confirm('Kostenabdeckung ausdrücklich bestätigen? Die Begründung und Zuordnung werden protokolliert.'))return;
     setBusy(true);setNotice('');
-    try{await portalRequest('/api/admin/cost-coverage',{...args,...values,expenseId:values.status==='captured'?values.expenseId:null,operationId:crypto.randomUUID()});refresh();onChanged?.();}
+    try{await portalRequest('/api/admin/cost-coverage',{...args,...values,
+      expenseId:values.status==='captured'||args.action==='link_manual_b2b_expense'?values.expenseId:null,operationId:crypto.randomUUID()});refresh();onChanged?.();}
     catch(e){setNotice(e instanceof Error?e.message:'Bestätigung fehlgeschlagen.');}finally{setBusy(false);}
   }
   const coverage=(data?.coverage??[]) as PortalRow[],expenses=(data?.coverageExpenses??data?.expenses??[]) as PortalRow[];
   return <section><h3>KOSTENABDECKUNG</h3><p>Positive Kosten werden unter Ausgaben erfasst. Fehlende Bestätigungen bleiben offen. Lieferungen werden anhand des Versanddatums oder tatsächlich erfasster Kosten angezeigt.</p>{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-    {((data?.subjects??[]) as PortalRow[]).map(subject=><article key={String(subject.id)}><h4>{String(subject.reference)}</h4>{BASE_COST_CLASSES.map(costClass=>{
-      const row=coverage.find(c=>c.cost_class===costClass&&(subject.kind==='order'?c.order_id===subject.id:c.b2b_delivery_id===subject.id));
+    {((data?.subjects??[]) as PortalRow[]).map(subject=><article key={String(subject.id)}><h4>{String(subject.reference)}</h4>
+      {subject.kind==='manual_b2b_delivery'&&<form className="portal-form" onSubmit={e=>void submit(e,{action:'link_manual_b2b_expense',deliveryId:subject.id})}>
+        <label>Ausgabe dieses Auftrags der Lieferung zuordnen<select name="expenseId" required defaultValue=""><option value="">Bitte wählen</option>
+          {expenses.filter(e=>e.order_id===subject.order_id&&!e.manual_b2b_delivery_id&&e.category!=='payment_fee'&&e.category!=='general')
+            .map(e=><option key={String(e.id)} value={String(e.id)}>{String(e.description)} · {money(e.gross_cents)}</option>)}
+        </select></label><button type="submit" disabled={busy}>Lieferung zuordnen</button>
+      </form>}
+      {BASE_COST_CLASSES.map(costClass=>{
+      const key=costCoverageSubjectKey(subject.kind);
+      const row=coverage.find(c=>c.cost_class===costClass&&c[key]===subject.id);
       const linked=expenses.find(e=>e.id===row?.business_expense_id);
-      const candidates=expenses.filter(e=>e.category===costClass&&(subject.kind==='order'?e.order_id===subject.id:e.b2b_delivery_id===subject.id||(subject.order_id&&e.order_id===subject.order_id)));
+      const candidates=expenses.filter(e=>e.category===costClass&&(e[key]===subject.id||
+        (subject.kind==='b2b_delivery'&&subject.order_id&&e.order_id===subject.order_id)));
       return <form className="portal-form" key={costClass} onSubmit={e=>void submit(e,{action:'set_direct',subjectKind:subject.kind,subjectId:subject.id,costClass})}>
         <strong>{COST_LABELS[costClass]}: {STATES[String(row?.coverage_status??'open')]}</strong>{linked&&<span>{money(linked.gross_cents)} · {String(linked.description)}</span>}
         <label>Bestätigung<select name="status" defaultValue="open"><option value="open">OFFEN / WIEDER ÖFFNEN</option><option value="captured">ERFASST</option><option value="confirmed_zero">0 € BESTÄTIGT</option><option value="not_applicable">NICHT ANWENDBAR</option></select></label>

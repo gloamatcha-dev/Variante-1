@@ -17,10 +17,12 @@ export async function POST(request:Request):Promise<Response>{
       if(error||!data)throw Error();
       return Response.json({ok:true,period,subjects:data.subjects,coverage:data.coverage,months:data.months,generalCoverage:data.generalCoverage,expenses:data.expenses,coverageExpenses:data.coverageExpenses});
     }
-    if(typeof body.reason!=='string'||!body.reason.trim()||body.reason.length>500)return Response.json({error:'Bitte eine kurze Begründung angeben.'},{status:400});
+    if(body.action!=='link_manual_b2b_expense'&&(typeof body.reason!=='string'||!body.reason.trim()||body.reason.length>500))return Response.json({error:'Bitte eine kurze Begründung angeben.'},{status:400});
     const actor=gate.session.userId,op=uuid(body.operationId)?body.operationId:null;
     let name:string,args:Record<string,unknown>;
-    if(body.action==='set_direct'&&uuid(body.subjectId)){
+    if(body.action==='link_manual_b2b_expense'&&uuid(body.deliveryId)&&uuid(body.expenseId)){
+      name='admin_link_manual_b2b_expense';args={p_actor:actor,p_delivery:body.deliveryId,p_expense:body.expenseId,p_operation:op};
+    }else if(body.action==='set_direct'&&uuid(body.subjectId)){
       name='admin_set_direct_cost_coverage_v1';args={p_actor_user_id:actor,p_subject_kind:body.subjectKind,p_subject_id:body.subjectId,p_cost_class:body.costClass,p_status:body.status,p_expense_id:uuid(body.expenseId)?body.expenseId:null,p_reason:body.reason,p_operation_id:op};
     }else if(body.action==='set_month'&&typeof body.month==='string'&&/^\d{4}-\d{2}-01$/.test(body.month)){
       name='admin_confirm_general_cost_month_v1';args={p_actor_user_id:actor,p_period_start:body.month,p_status:body.status,p_reason:body.reason,p_operation_id:op};

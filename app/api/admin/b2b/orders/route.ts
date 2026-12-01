@@ -3,6 +3,7 @@ import { uuid } from "../../../../../lib/adminPortalModel.ts";
 import { getSupabaseAdmin } from "../../../../../lib/supabaseAdmin";
 import { calculateCartTax } from "../../../../../lib/tax.ts";
 import { resolveTaxJurisdiction } from "../../../../../lib/taxJurisdiction.ts";
+import {readManualB2bOrderStates} from "../../../../../lib/manualB2bOrderState.ts";
 
 const json = (body: unknown, status = 200) => Response.json(body, {status, headers: {"Cache-Control": "no-store"}});
 const invalid = () => json({error: "Auftragsdaten prüfen. Derzeit sind nur bestätigte deutsche EUR-Adressdaten zulässig."}, 400);
@@ -45,7 +46,7 @@ export async function POST(request: Request) {
   const canWrite = identity.identity.role === "owner";
   if (body.action === "list") {
     const [orders, customers, catalog, manualPack] = await Promise.all([
-      db.from("orders").select("id,order_number,status,total_gross_cents,manual_b2b,customer_snapshot").not("manual_b2b","is",null)
+      db.from("orders").select("id,order_number,status,total_net_cents,tax_total_cents,total_gross_cents,manual_b2b,customer_snapshot").not("manual_b2b","is",null)
         .order("created_at",{ascending:false}).limit(100),
       canWrite ? db.rpc("manual_b2b_verified_customers_v1",{actor:identity.session.userId}) : { data: [], error: null },
       canWrite ? db.from("product_variants").select("id,sku,label,price_gross_cents,products!inner(name)")
@@ -58,13 +59,17 @@ export async function POST(request: Request) {
     if(orders.error || customers.error || catalog.error || manualPack.error)
       return json({error:"Bestelldaten konnten nicht geladen werden."},503);
     const listed = orders.data ?? [];
-    const totals = listed.length ? await db.rpc("read_manual_b2b_payment_totals_v1",{ids:listed.map(order=>order.id)})
-      : {data:[],error:null};
-    if (totals.error || !Array.isArray(totals.data)) return json({error:"Zahlungsst?nde nicht verf?gbar."},503);
-    const received = new Map(totals.data.map(row=>[row.order_id, Number(row.received_cents)]));
-    if ([...received.values()].some(value=>!Number.isSafeInteger(value)||value<0))
-      return json({error:"Zahlungsst?nde nicht verf?gbar."},503);
-    return json({canWrite, orders:listed.map(order=>({...order,received_cents:received.get(order.id)??0})),
+    const ids=listed.map(order=>order.id);
+    const [states,evidence]=await Promise.all([
+      readManualB2bOrderStates(db,ids).catch(()=>null),
+      canWrite&&ids.length ? db.from("manual_b2b_order_evidence")
+        .select("document_id,order_id,purpose,documents!inner(title,invoice_number)")
+        .in("order_id",ids).is("documents.archived_at",null).is("documents.cleanup_operation_id",null) : {data:[],error:null},
+    ]);
+    if(!states||evidence.error) return json({error:"B2B-Auftragsstatus oder Nachweise konnten nicht geladen werden."},503);
+    return json({canWrite, orders:listed.map(order=>({...order,manualState:states.get(order.id)??null,
+      received_cents:states.get(order.id)?.received_cents??0,
+      evidence:evidence.data?.filter(row=>row.order_id===order.id)??[]})),
       customers:customers.data, catalog:[...(catalog.data ?? []), ...(manualPack.data
         ? [{id:manualPack.data.id,sku:manualPack.data.sku,label:manualPack.data.name,price_gross_cents:null}] : [])]});
   }
@@ -87,6 +92,23 @@ export async function POST(request: Request) {
     return json({references:result.data??[]});
   }
 
+  if(body.action==="delivery_lots"){
+    if(!uuid(body.lineId))return invalid();
+    const [order,line]=await Promise.all([
+      db.from("orders").select("id").eq("id",body.id).not("manual_b2b","is",null).maybeSingle(),
+      db.from("order_items").select("sku").eq("id",body.lineId).eq("order_id",body.id).maybeSingle(),
+    ]);
+    if(order.error||line.error)return json({error:"Auftragsposition konnte nicht geprüft werden."},503);
+    const sku=line.data?.sku;
+    if(!order.data||!sku)return json({error:"Auftragsposition nicht gefunden."},404);
+    const {data,error}=await db.rpc("admin_read_matcha_lot_v1",{p_actor:identity.session.userId,p_code:sku});
+    if(error)return json({error:"Chargen konnten nicht geladen werden."},503);
+    const lots=(Array.isArray(data?.lots)?data.lots:[]) as {
+      sku:string;lot_kind:string;eligible:boolean;receipt_id:string;lot_code:string;remaining_quantity:number;best_before:string;
+    }[];
+    return json({lots:lots.filter(lot=>lot.sku===sku&&lot.lot_kind==='packed'&&lot.eligible)
+      .map(({receipt_id,lot_code,remaining_quantity,best_before})=>({receipt_id,lot_code,remaining_quantity,best_before}))});
+  }
   if (body.action === "deliveries" || body.action === "delivery_pdf") {
     const order = await db.from("orders").select("id,order_number,customer_snapshot,shipping_address_snapshot,manual_b2b")
       .eq("id",body.id).maybeSingle();
@@ -154,6 +176,21 @@ export async function POST(request: Request) {
       result.error.code==="42501"?403:result.error.message==="release_writes_disabled"?503:409);
     return json({id:result.data});
   }
+  if(body.action==="close_paid_order"){
+    const reason=text(body.reason,250);
+    const reference=body.refund ? text(body.reference,120) : null;
+    const refundedOn=body.refund ? text(body.refundedOn,10) : null;
+    if(body.confirmed!==true||!uuid(body.operation)||!reason||reason.length<3
+      ||!int(body.retained,0,100000000)||!int(body.refund,0,100000000)
+      ||(body.refund>0&&(!uuid(body.document)||!reference||!refundedOn||!/^\d{4}-\d{2}-\d{2}$/.test(refundedOn))))return invalid();
+    const result=await db.rpc("admin_close_paid_manual_b2b",{
+      p_actor:identity.session.userId,p_order:body.id,p_operation:body.operation,p_reason:reason,p_retained:body.retained,
+      p_refund:body.refund,p_document:body.refund?body.document:null,p_reference:reference,p_refunded_on:refundedOn,
+    });
+    if(result.error)return json({error:"Auftrag nicht beendet. Eingänge, Wert der gelieferten Ware und belegte Rückzahlung abgleichen."},
+      result.error.code==="42501"?403:result.error.message==="release_writes_disabled"?503:409);
+    return json({id:result.data});
+  }
   let payload: Record<string, unknown> = {};
   if (body.action === "create") {
     const reference = text(body.reference,120), contact = text(body.contact,120), email = text(body.email,254);
@@ -205,6 +242,8 @@ export async function POST(request: Request) {
   const result = await db.rpc("admin_manual_b2b_order_v1",{actor:identity.session.userId,target:body.id,action:body.action,payload});
   if (result.error) {
     if (result.error.message === "release_writes_disabled") return json({error:"Manuelle B2B-Schreibaktionen sind noch nicht freigegeben."},503);
+    if(result.error.message.includes("manual_b2b_stock_unavailable"))
+      return json({error:"Bestand nicht vollständig verfügbar. Die Bestätigung oder Reservierung wurde nicht übernommen."},409);
     return json({error:"Auftrag konnte nicht gespeichert werden. Referenz, Kundenkonto und Auftragsstatus prüfen."},result.error.code === "42501" ? 403 : 409);
   }
   return json({id:result.data});

@@ -36,6 +36,7 @@ export async function readFinanceSummary(admin: SupabaseClient, period: ReturnTy
     events: Parameters<typeof summarizeLedger>[0];
     expenses: Parameters<typeof summarizeLedger>[1];
     providerEvidence: Parameters<typeof summarizeLedger>[2];
+    manualOrders?: PortalRow[];
   };
   // Independent source reads catch legacy payments omitted from financial_events.
   // Failure must not turn an empty ledger into a certified zero month.
@@ -78,6 +79,13 @@ export async function readFinanceSummary(admin: SupabaseClient, period: ReturnTy
   const filtered=basis.events.filter(row=>matchesFinanceDataScope(row,scope));
   const events=withHistoricalRefundTaxEvidence(filtered,historicalEvidence);
   const summary = summarizeLedger(events, basis.expenses, basis.providerEvidence, basis);
+  if(basis.manualOrders?.length){
+    summary.contributionComplete=false;
+    summary.contributionMarginCents=null;
+    summary.resultComplete=false;
+    summary.resultCents=null;
+    summary.costBlockers.push('Manuelle B2B-Aufträge werden in der separaten Nettoauswertung abgeglichen.');
+  }
   if(scope==='test'||filtered.length!==basis.events.length){
     summary.contributionComplete=false;
     summary.contributionMarginCents=null;

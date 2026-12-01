@@ -2,13 +2,20 @@
 
 import {useEffect, useRef, useState, type FormEvent} from "react";
 import {portalRequest} from "./AdminPortalShared";
+import {manualB2bLabels,type ManualB2bOrderState} from "../lib/manualB2bOrderState";
 
 type Catalog = {id:string;sku:string;label:string;price_gross_cents:number|null};
 type Order = {id:string;order_number:string;status:string;total_gross_cents:number;received_cents:number;
+  total_net_cents:number;tax_total_cents:number;
+  manualState:ManualB2bOrderState|null;evidence:Evidence[];
   customer_snapshot:{company:string};manual_b2b:{reference:string;payment:string}};
+const evidenceLabels={invoice:"Externe Ausgangsrechnung",payment:"Zahlungsnachweis",delivery:"Übergabe- oder Versandnachweis",refund:"Rückzahlungsnachweis"};
+type EvidencePurpose=keyof typeof evidenceLabels;
+type Evidence={document_id:string;purpose:EvidencePurpose;documents:{title:string;invoice_number:string|null}};
 type Data = {canWrite:boolean;orders:Order[];customers:{user_id:string;company_name:string}[];catalog:Catalog[]};
 type DeliveryData = {items:{id:string;sku:string;product_name:string;quantity:number}[];
   deliveries:{id:string;order_item_id:string;occurred_on:string;units:number;reference:string}[]};
+type DeliveryLot={receipt_id:string;lot_code:string;remaining_quantity:number;best_before:string};
 type Customer = Data["customers"][number];
 type OfferReference = {offer_id:string;offer_version:number;checkout_claimed:boolean;agreement_id:string|null;
   contract_status:string|null;started_at:string|null;ended_at:string|null;linked:boolean;
@@ -20,8 +27,6 @@ function decimalCents(value:string) {
   const [units,cents=""] = value.split(/[.,]/);
   return Number(units)*100+Number(cents.padEnd(2,"0"));
 }
-
-const states:Record<string,string> = {pending:"Entwurf",confirmed:"Bestätigt",cancelled:"Storniert"};
 
 export function AdminManualB2bOrders() {
   const [data,setData] = useState<Data|null>(null);
@@ -35,6 +40,10 @@ export function AdminManualB2bOrders() {
   const paymentOperation = useRef<string|null>(null);
   const [paymentFor,setPaymentFor] = useState<string|null>(null);
   const [invoiceFor,setInvoiceFor] = useState<string|null>(null);
+  const [evidenceFor,setEvidenceFor] = useState<string|null>(null);
+  const [evidencePurpose,setEvidencePurpose] = useState<EvidencePurpose>("invoice");
+  const [closureFor,setClosureFor] = useState<string|null>(null);
+  const closureOperation=useRef<string|null>(null);
   const [customerEmail,setCustomerEmail] = useState("");
   const [selectedCustomer,setSelectedCustomer] = useState("");
   const [foundCustomer,setFoundCustomer] = useState<Customer|null>(null);
@@ -42,6 +51,9 @@ export function AdminManualB2bOrders() {
   const [offers,setOffers] = useState<OfferReference[]>([]);
   const [deliveryFor,setDeliveryFor] = useState<string|null>(null);
   const [deliveryData,setDeliveryData] = useState<DeliveryData|null>(null);
+  const [deliveryLine,setDeliveryLine]=useState("");
+  const [deliveryLots,setDeliveryLots]=useState<DeliveryLot[]>([]);
+  const lotRequest=useRef(0);
   const deliveryOperation=useRef<string|null>(null);
   const load = async () => setData(await portalRequest("/api/admin/b2b/orders",{action:"list"}) as Data);
   useEffect(()=>{
@@ -58,10 +70,45 @@ export function AdminManualB2bOrders() {
       if(action==="create"){operation.current=null;setOpen(false);setPositions([0]);setSelectedVariants({});setSelectedCustomer("");}
       if(action==="record_payment"){paymentOperation.current=null;setPaymentFor(null);}
       if(action==="record_delivery"){deliveryOperation.current=null;await loadDeliveries(id);}
+      if(action==="close_paid_order"){closureOperation.current=null;setClosureFor(null);}
       await load();
       setNotice("Auftrag gespeichert.");
     } catch(error) { setNotice(error instanceof Error ? error.message : "Auftrag konnte nicht gespeichert werden."); }
     finally {mutation.current=false;setBusy(false);}
+  }
+  async function uploadEvidence(event:FormEvent<HTMLFormElement>,id:string){
+    event.preventDefault();
+    if(mutation.current)return;
+    const form=event.currentTarget;
+    const body=new FormData(form);
+    body.set("action","manual_b2b_evidence");
+    body.set("orderId",id);
+    body.set("purpose",evidencePurpose);
+    const file=body.get("file");
+    body.set("title",evidencePurpose==="invoice"?evidenceLabels.invoice:
+      (file instanceof File?file.name.trim().slice(0,200):"")||evidenceLabels[evidencePurpose]);
+    mutation.current=true;setBusy(true);setNotice("");
+    try {
+      const response=await fetch("/api/admin/documents",{method:"POST",body});
+      const result=await response.json();
+      if(!response.ok||!result.ok)throw Error(result.error??"Nachweis konnte nicht gespeichert werden.");
+      form.reset();
+      await load();
+      setNotice("Original gespeichert und dem Auftrag zugeordnet.");
+    }catch(error){setNotice(error instanceof Error?error.message:"Nachweis konnte nicht gespeichert werden.");}
+    finally{mutation.current=false;setBusy(false);}
+  }
+  async function openEvidence(documentId:string){
+    try {
+      const response=await fetch("/api/admin/documents",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({action:"download",id:documentId})});
+      if(!response.ok)throw Error("Originaldatei nicht verfügbar.");
+      const disposition=response.headers.get("content-disposition");
+      const extension=disposition?.match(/\.(pdf|jpg|png)"$/)?.[1];
+      const url=URL.createObjectURL(await response.blob());
+      const link=document.createElement("a");link.href=url;link.download=extension?"B2B-Original."+extension:"B2B-Original";link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(error){setNotice(error instanceof Error?error.message:"Originaldatei nicht verfügbar.");}
   }
   async function findCustomer() {
     setBusy(true);setNotice("");
@@ -89,11 +136,24 @@ export function AdminManualB2bOrders() {
     setDeliveryData(result as DeliveryData);
   }
   async function toggleDeliveries(id:string) {
+    lotRequest.current++;
+    setDeliveryLine("");setDeliveryLots([]);
     if(deliveryFor===id){setDeliveryFor(null);return;}
     setDeliveryFor(id);setDeliveryData(null);deliveryOperation.current=null;setBusy(true);
     try {await loadDeliveries(id);}
     catch(error){setNotice(error instanceof Error?error.message:"Lieferungen nicht verf?gbar.");}
     finally{setBusy(false);}
+  }
+  async function loadDeliveryLots(id:string,lineId:string){
+    const request=++lotRequest.current;
+    setDeliveryLine(lineId);setDeliveryLots([]);
+    if(!lineId)return;
+    try {
+      const {lots}=await portalRequest("/api/admin/b2b/orders",{action:"delivery_lots",id,lineId});
+      if(request===lotRequest.current)setDeliveryLots(lots as DeliveryLot[]);
+    }catch(error){
+      if(request===lotRequest.current)setNotice(error instanceof Error?error.message:"Chargen nicht verfügbar.");
+    }
   }
   async function downloadDelivery(id:string,deliveryId:string) {
     try {
@@ -206,9 +266,39 @@ export function AdminManualB2bOrders() {
         <div className="manual-b2b-wide"><button type="submit">Entwurf speichern</button></div>
       </fieldset>
     </form>}
-    {!!data?.orders.length&&<ul>{data.orders.map(order=><li key={order.id}>
-      <p>{order.order_number} · {order.customer_snapshot.company} · {order.manual_b2b.reference} · {states[order.status]}
-        {order.status!=="cancelled"&&<> · Zahlung offen ({euro.format(order.total_gross_cents/100)})</>}</p>
+    {!!data?.orders.length&&<ul>{data.orders.map(order=>{
+      const status=manualB2bLabels(order.status,order.total_gross_cents,order.manualState);
+      return <li key={order.id}>
+      <p>{order.order_number} · {order.customer_snapshot.company} · {order.manual_b2b.reference} · {status.order}</p>
+      <p>{status.payment} · {status.stock} · {status.delivery}</p>
+      <p>Auftragsnetto {euro.format(order.total_net_cents/100)} · Steuer {euro.format(order.tax_total_cents/100)}
+        {" · "}Auftragsbrutto {euro.format(order.total_gross_cents/100)} · Eingegangen {euro.format(order.received_cents/100)}
+        {order.status==="confirmed"&&<> · Restforderung {euro.format(Math.max(0,order.total_gross_cents-order.received_cents)/100)}</>}</p>
+      {data.canWrite&&<button type="button" disabled={busy} onClick={()=>setEvidenceFor(evidenceFor===order.id?null:order.id)}>
+        Externe Rechnung und Nachweise
+      </button>}
+      {data.canWrite&&evidenceFor===order.id&&<>
+        <form className="portal-form" onSubmit={event=>void uploadEvidence(event,order.id)}>
+          <fieldset disabled={busy}>
+            <label>Nachweis für diesen Auftrag<select value={evidencePurpose}
+              onChange={event=>setEvidencePurpose(event.target.value as EvidencePurpose)}>
+              {Object.entries(evidenceLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+            </select></label>
+            {evidencePurpose==="invoice"&&<>
+              <label>Rechnungsnummer<input name="invoiceNumber" required maxLength={120}/></label>
+              <label>Rechnungsaussteller<input name="issuer" defaultValue="CARAS 2 GmbH" required maxLength={200}/></label>
+              <label>Rechnungsdatum<input name="issuedOn" type="date" required/></label>
+            </>}
+            <label>Originaldatei<input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png" required/></label>
+            <button type="submit">Original hinterlegen</button>
+          </fieldset>
+        </form>
+        <ul>{order.evidence.map(proof=><li key={proof.document_id}>
+          <button type="button" onClick={()=>void openEvidence(proof.document_id)}>
+            {evidenceLabels[proof.purpose]} {proof.documents.invoice_number??""} · Original herunterladen
+          </button>
+        </li>)}</ul>
+      </>}
       {data.canWrite&&<button type="button" disabled={busy} onClick={()=>offerFor===order.id?setOfferFor(null):void loadOffers(order.id)}>
         Angebote und Vertragsbezug
       </button>}
@@ -230,6 +320,9 @@ export function AdminManualB2bOrders() {
         </div>)}
       </section>}
       {data.canWrite&&order.status==="pending"&&<button type="button" disabled={busy} onClick={()=>void save("confirm",order.id)}>Bestellung bestätigen</button>}
+      {data.canWrite&&order.status==="confirmed"&&order.manualState&&
+        order.manualState.reserved_units<order.manualState.ordered_units-order.manualState.delivered_units&&
+        <button type="button" disabled={busy} onClick={()=>void save("confirm",order.id)}>Offenen Bestand reservieren</button>}
       {data.canWrite&&order.status==="confirmed"&&<button type="button" disabled={busy}
         onClick={()=>setInvoiceFor(invoiceFor===order.id?null:order.id)}>Auftragsbest?tigung und Rechnung</button>}
       {data.canWrite&&invoiceFor===order.id&&order.status==="confirmed"&&<form className="portal-form" onSubmit={event=>void invoiceDocument(event,order.id)}>
@@ -245,7 +338,7 @@ export function AdminManualB2bOrders() {
       {data.canWrite&&order.status==="confirmed"&&<button type="button" disabled={busy} onClick={()=>{
         paymentOperation.current=null;
         setPaymentFor(paymentFor===order.id?null:order.id);
-      }}>Best?tigten Zahlungseingang erfassen</button>}
+      }}>Bestätigten Zahlungseingang erfassen</button>}
       {data.canWrite&&paymentFor===order.id&&order.status==="confirmed"&&<form className="portal-form" onSubmit={event=>{
         event.preventDefault();
         const values = new FormData(event.currentTarget);
@@ -255,8 +348,10 @@ export function AdminManualB2bOrders() {
           confirmed:values.get("confirmed")==="yes",amount:decimalCents(String(values.get("amount")??""))});
       }}>
         <fieldset disabled={busy}>
-          <p>{order.manual_b2b.payment==="bank"?"Bank?berweisung":"Barzahlung"}. Originalnachweis zuerst unter Finanzen ? Dokumente erfassen.</p>
-          <label>Beleg-ID des Originalnachweises<input name="document" required maxLength={36}/></label>
+          <p>{order.manual_b2b.payment==="bank"?"Banküberweisung":"Barzahlung"}. Original zuerst unter „Externe Rechnung und Nachweise“ hinterlegen.</p>
+          <label>Zahlungsnachweis<select name="document" defaultValue="" required><option value="">Bitte wählen</option>
+            {order.evidence.filter(row=>row.purpose==="payment").map(row=><option key={row.document_id} value={row.document_id}>{row.documents.title}</option>)}
+          </select></label>
           <label>Eindeutige Buchungs- oder Kassenbelegreferenz<input name="reference" required minLength={3} maxLength={120}/></label>
           <label>Datum des tats?chlichen Eingangs<input type="date" name="receivedOn" required/></label>
           <label>Vereinnahmter Betrag (EUR)<input name="amount" inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" required/></label>
@@ -264,7 +359,7 @@ export function AdminManualB2bOrders() {
           <button type="submit">Zahlungseingang buchen</button>
         </fieldset>
       </form>}
-      {data.canWrite&&order.status==="confirmed"&&<button type="button" disabled={busy}
+      {data.canWrite&&order.status!=="pending"&&<button type="button" disabled={busy}
         onClick={()=>void toggleDeliveries(order.id)}>Lieferungen und Lieferscheine</button>}
       {data.canWrite&&deliveryFor===order.id&&deliveryData&&<>
         <ul>{deliveryData.items.map(item=><li key={item.id}>{item.product_name} ? {
@@ -272,7 +367,7 @@ export function AdminManualB2bOrders() {
         } / {item.quantity} ?bergeben oder versandt</li>)}</ul>
         {deliveryData.deliveries.map(row=><button key={row.id} type="button" disabled={busy}
           onClick={()=>void downloadDelivery(order.id,row.id)}>Lieferschein {row.reference}</button>)}
-        {order.received_cents<order.total_gross_cents
+        {order.status==="cancelled"?null:order.received_cents<order.total_gross_cents
           ? <p>Lieferung gesperrt, bis die Zahlung vollst?ndig best?tigt ist.</p>
           : <form className="portal-form" onSubmit={event=>{
             event.preventDefault();
@@ -283,22 +378,59 @@ export function AdminManualB2bOrders() {
               amount:Number(values.get("amount")),confirmed:values.get("confirmed")==="yes"});
           }}>
             <fieldset disabled={busy}>
-              <label>Auftragsposition<select name="lineId" required defaultValue=""><option value="">Ausw?hlen</option>
+              <label>Auftragsposition<select name="lineId" required value={deliveryLine}
+                onChange={event=>void loadDeliveryLots(order.id,event.target.value)}><option value="">Auswählen</option>
                 {deliveryData.items.map(item=><option key={item.id} value={item.id}>{item.sku} ? {item.product_name}</option>)}
               </select></label>
-              <label>Chargen-Beleg-ID<input name="lot" maxLength={36} required/></label>
-              <label>Beleg-ID f?r ?bergabe oder Versand<input name="proof" maxLength={36} required/></label>
+              <label>Verwendete Fertigwarencharge<select name="lot" required key={deliveryLine} defaultValue="">
+                <option value="">{deliveryLots.length?'Bitte wählen':'Keine verfügbare Charge ausgewählt'}</option>
+                {deliveryLots.map(lot=><option key={lot.receipt_id} value={lot.receipt_id}>
+                  {lot.lot_code} · {lot.remaining_quantity} Stück · MHD {lot.best_before}
+                </option>)}
+              </select></label>
+              <label>Übergabe- oder Versandnachweis<select name="proof" defaultValue="" required><option value="">Bitte wählen</option>
+                {order.evidence.filter(row=>row.purpose==="delivery").map(row=><option key={row.document_id} value={row.document_id}>{row.documents.title}</option>)}
+              </select></label>
               <label>Tats?chliches ?bergabe- oder Versanddatum<input name="deliveredOn" type="date" required/></label>
               <label>Empf?nger, Abholperson oder Transportdienstleister<input name="recipient" maxLength={80} required/></label>
               <label>?bergabe- oder Sendungsreferenz<input name="reference" maxLength={80} required/></label>
               <label>Menge aus dieser Charge<input name="amount" type="number" min={1} max={10000} required/></label>
               <label><input name="confirmed" type="checkbox" value="yes" required/> Tats?chliche ?bergabe oder Versand best?tigt</label>
-              <button type="submit">?bergabe und Chargenbewegung buchen</button>
+              <button type="submit">Übergabe und Chargenbewegung buchen</button>
             </fieldset>
           </form>}
       </>}
       {data.canWrite&&order.status!=="cancelled"&&order.received_cents===0&&<button type="button" disabled={busy}
         onClick={()=>{if(window.confirm("Manuellen Auftrag stornieren?"))void save("cancel",order.id);}}>Auftrag stornieren</button>}
-    </li>)}</ul>}
+      {data.canWrite&&order.status==="confirmed"&&order.received_cents>0&&order.manualState&&
+        order.manualState.delivered_units<order.manualState.ordered_units&&<>
+        <button type="button" disabled={busy} onClick={()=>setClosureFor(closureFor===order.id?null:order.id)}>
+          Bezahlten Auftrag oder Restauftrag beenden
+        </button>
+        {closureFor===order.id&&<form className="portal-form" onSubmit={event=>{
+          event.preventDefault();
+          const values=new FormData(event.currentTarget);
+          const retained=decimalCents(String(values.get("retained")??""));
+          closureOperation.current??=crypto.randomUUID();
+          void save("close_paid_order",order.id,{operation:closureOperation.current,retained,refund:order.received_cents-retained,
+            reason:values.get("reason"),document:values.get("proof"),reference:values.get("reference"),
+            refundedOn:values.get("refundedOn"),confirmed:values.get("confirmed")==="yes"});
+        }}>
+          <fieldset disabled={busy}>
+            <p>Der Differenzbetrag zum Zahlungseingang muss bereits extern zurückgezahlt und belegt sein. Gelieferte Ware wird nicht zurückgebucht.</p>
+            <label>Einbehaltener Bruttobetrag für erbrachte Leistungen (EUR)<input name="retained" defaultValue="0,00"
+              inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" required/></label>
+            <label>Begründung<input name="reason" minLength={3} maxLength={250} required/></label>
+            <label>Rückzahlungsnachweis<select name="proof" defaultValue=""><option value="">Keine Rückzahlung erforderlich</option>
+              {order.evidence.filter(row=>row.purpose==="refund").map(row=><option key={row.document_id} value={row.document_id}>{row.documents.title}</option>)}
+            </select></label>
+            <label>Referenz der externen Rückzahlung<input name="reference" maxLength={120}/></label>
+            <label>Datum der tatsächlichen Rückzahlung<input name="refundedOn" type="date"/></label>
+            <label><input name="confirmed" type="checkbox" value="yes" required/> Zahlungsabgleich und gegebenenfalls ausgeführte Rückzahlung bestätigt</label>
+            <button type="submit">Auftrag nach Zahlungsabgleich beenden</button>
+          </fieldset>
+        </form>}
+      </>}
+    </li>})}</ul>}
   </section>;
 }

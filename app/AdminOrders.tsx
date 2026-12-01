@@ -1,5 +1,6 @@
 "use client";
 import {Chip,BusinessContext} from './AdminPortalShared';
+import {manualB2bLabels,type ManualB2bOrderState} from "../lib/manualB2bOrderState";
 import {date as portalDate} from '../lib/adminPortalModel.ts';
 import { useCallback, useEffect, useState } from "react";
 import { OrderActions } from "./AdminOrderActions";
@@ -52,6 +53,8 @@ import {
  */
 
 type OrderRow = {
+  manualB2b?: boolean;
+  manualState?: ManualB2bOrderState|null;
   id: string;
   order_number: string;
   historical_payment_unverified?: boolean;
@@ -467,6 +470,7 @@ export function AdminOrders({ onSessionLost, initialSearch = "" }: { onSessionLo
               // cancelled and still owes money is the exact sentence this
               // column must never say again.
               const cancelState = cancellationRefundState(r);
+              const manual = r.manualB2b ? manualB2bLabels(r.status,r.total_gross_cents,r.manualState) : null;
               const notices = orderOverviewNotices(r);
               return (
                 <tr key={r.id} className="ops-order-row" onClick={() => void openOrder(r.id)}>
@@ -482,29 +486,31 @@ export function AdminOrders({ onSessionLost, initialSearch = "" }: { onSessionLo
                     <span className="ops-item-line">{formatItemSummary(contents)}</span>
                     <span className="ops-item-count">{formatPieces(contents?.pieces)}</span>
                   </td>
-                  <td data-label="Kanal / Typ">{r.customer_type==='business'?'B2B':'B2C'}<small>{data.orderTypes?.[r.id]??'nicht erfasst'}</small></td>
+                  <td data-label="Kanal / Typ">{r.customer_type==='business'?'B2B':'B2C'}<small>{manual?'Manuelle Bestellung':data.orderTypes?.[r.id]??'nicht erfasst'}</small></td>
                   <td data-label="Betrag">{formatCents(r.total_gross_cents, r.currency)}</td>
                   <td data-label="Zahlung">
-                    {r.historical_payment_unverified
+                    {manual ? <span className="ops-status">{manual.payment}</span> : r.historical_payment_unverified
                       ? <span className="ops-status">Historischer Zahlungsnachweis ungeklärt</span>
                       : <span className={`ops-status ops-pay-${r.payment_status}`}>{PAYMENT_STATUS_LABEL[r.payment_status] ?? r.payment_status}</span>}
                   </td>
-                  <td data-label="Refund"><Chip value={cancelState.cancelled&&cancelState.outstandingCents>0?'Erstattung offen':r.payment_status==='refund_pending'||r.payment_status==='refunded'||r.payment_status==='partially_refunded'?r.payment_status:'kein Refund'}/></td>
+                  <td data-label="Refund">{manual ? (r.manualState?.refunded_cents ? formatCents(r.manualState.refunded_cents,r.currency) : '—')
+                    : <Chip value={cancelState.cancelled&&cancelState.outstandingCents>0?'Erstattung offen':r.payment_status==='refund_pending'||r.payment_status==='refunded'||r.payment_status==='partially_refunded'?r.payment_status:'kein Refund'}/>}</td>
                   <td data-label="Versand spätestens"><Chip value={data.shippingDue?.[r.id]?.state}/><small>{portalDate(data.shippingDue?.[r.id]?.due_date)}</small></td>
 
                   <td data-label="Versand">
-                    <span className={`ops-status ops-ful-${r.fulfillment_status}`}>{FULFILLMENT_STATUS_LABEL[r.fulfillment_status] ?? r.fulfillment_status}</span>
+                    <span className={`ops-status ops-ful-${r.fulfillment_status}`}>{manual?.delivery??FULFILLMENT_STATUS_LABEL[r.fulfillment_status]??r.fulfillment_status}</span>
+                    {manual&&<small>{manual.stock}</small>}
                   </td>
                   <td data-label="Status">
                     <span className={`ops-status ops-ord-${cancelState.cancelled ? "cancelled" : r.status}`}>
-                      {cancelState.cancelled
+                      {manual?.order??(cancelState.cancelled
                         ? ORDER_STATUS_LABEL.cancelled
-                        : ORDER_STATUS_LABEL[r.status] ?? r.status}
+                        : ORDER_STATUS_LABEL[r.status] ?? r.status)}
                     </span>
                   </td>
                   <td data-label="Hinweis" className="ops-order-flags">
-                    {notices.map(n => <NoticeBadge key={n.key} notice={n} currency={r.currency} />)}
-                    {notices.length === 0 && "—"}
+                    {!manual&&notices.map(n => <NoticeBadge key={n.key} notice={n} currency={r.currency} />)}
+                    {(manual||notices.length === 0) && "—"}
                   </td>
                 </tr>
               );
@@ -595,17 +601,19 @@ function OrderDetailBody(
   const billing = addressLines(order.billing_address_snapshot);
   const grams = orderTotalGrams(items);
   const refunded = (order.refunded_total_cents ?? 0) > 0;
+  const manual = order.manualB2b ? manualB2bLabels(order.status,order.total_gross_cents,order.manualState) : null;
 
   return (
     <>
       <Facts title="Bestellung" rows={[
         ["Bestellnummer", order.order_number],
         ["Eingegangen", fmtDateTime(order.placed_at || order.created_at)],
-        ["Status", ORDER_STATUS_LABEL[order.status] ?? order.status],
-        ["Zahlung", order.historical_payment_unverified
+        ["Status", manual?.order ?? ORDER_STATUS_LABEL[order.status] ?? order.status],
+        ["Zahlung", manual?.payment ?? (order.historical_payment_unverified
           ? "Historischer Zahlungsnachweis ungeklärt · Versand gesperrt"
-          : PAYMENT_STATUS_LABEL[order.payment_status] ?? order.payment_status],
-        ["Versandstatus", FULFILLMENT_STATUS_LABEL[order.fulfillment_status] ?? order.fulfillment_status],
+          : PAYMENT_STATUS_LABEL[order.payment_status] ?? order.payment_status)],
+        ["Versandstatus", manual?.delivery ?? FULFILLMENT_STATUS_LABEL[order.fulfillment_status] ?? order.fulfillment_status],
+        ...(manual ? [["Bestand",manual.stock] as [string,string]] : []),
         ["Kundentyp", order.customer_type === "business" ? "Geschäftskunde" : "Privat"],
       ]} />
 
@@ -683,7 +691,8 @@ function OrderDetailBody(
         ]} />
       )}
 
-      <OrderActions order={order} onDone={onActionDone} />
+      {manual ? <p>Geschäftsaktionen für diesen Auftrag stehen im B2B-Bereich zur Verfügung.</p>
+        : <OrderActions order={order} onDone={onActionDone} />}
     </>
   );
 }

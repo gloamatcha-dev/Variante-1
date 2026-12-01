@@ -6,6 +6,7 @@ import {areaLabel,categoryLabel,isBusinessArea,isCostCategory} from './commercia
 
 import type {FinanceDataScope} from './historicalShopTests.ts';
 import {commercialEventMatches,commercialExpenseMatches,commercialMetrics,commercialMonthSeries,type AnalysisPeriod} from './commercialAnalysis.ts';
+import {manualB2bNetReporting} from './manualB2bNetReporting.ts';
 
 export async function readCommercialAnalysis(admin:SupabaseClient,period:AnalysisPeriod,query:PortalRow,scope:FinanceDataScope){
   const read=await readFinanceSummary(admin,period,scope);
@@ -27,7 +28,11 @@ export async function readCommercialAnalysis(admin:SupabaseClient,period:Analysi
     return [...groups].map(([label,rows])=>({label,amount:commercialMetrics([],rows).expenses}))
       .sort((a,b)=>(b.amount??0)-(a.amount??0));
   };
-  return {period,metrics,otherCurrencies,
+  const manualOrders=read.basis.manualOrders??[];
+  const manualB2b=manualOrders.length&&scope!=='test'&&!isCostCategory(query.costCategory)
+    && (!isBusinessArea(query.businessArea)||query.businessArea==='b2b')
+    ? manualB2bNetReporting(manualOrders,expenseRows,read.basis.subjects,read.basis.coverage) : null;
+  return {period,metrics,otherCurrencies,manualB2b,
     months:commercialMonthSeries(period,euroEvents,euroExpenses,completeScope&&read.summary.resultComplete),
     categories:grouped(row=>categoryLabel(row.cost_category,row.category)),
     areas:grouped(row=>areaLabel(row.business_area,row.channel)),

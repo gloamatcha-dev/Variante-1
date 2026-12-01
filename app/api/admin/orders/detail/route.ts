@@ -1,6 +1,7 @@
 import { getSupabaseAdmin } from "../../../../../lib/supabaseAdmin";
 import { requireAdminIdentity } from "../../../../../lib/adminActionRoute.ts";
 import { ORDER_DETAIL_COLUMNS, ORDER_ITEM_COLUMNS } from "../../../../../lib/adminOrdersQuery.ts";
+import {readManualB2bOrderStates} from "../../../../../lib/manualB2bOrderState.ts";
 
 /**
  * ONE ORDER, WITH EVERYTHING THE OPERATOR NEEDS TO ANSWER A QUESTION.
@@ -51,7 +52,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const { data: order, error: orderError } = await supabase
     .from("orders")
-    .select(ORDER_DETAIL_COLUMNS)
+    .select(ORDER_DETAIL_COLUMNS+",manual_b2b")
     .eq("id", id)
     .maybeSingle();
 
@@ -74,9 +75,11 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: "Die Positionen konnten nicht geladen werden." }, { status: 502 });
   }
 
+  const {manual_b2b,...details}=order as unknown as Record<string,unknown>;
+  const states=await readManualB2bOrderStates(supabase,manual_b2b?[id]:[]).catch(()=>null);
   return Response.json(
     {
-      order,
+      order:{...details,manualB2b:Boolean(manual_b2b),manualState:states?.get(id)??null},
       items: (items as unknown[]) ?? [],
       fetchedAt: new Date().toISOString(),
     },

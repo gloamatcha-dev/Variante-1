@@ -353,8 +353,13 @@ export async function POST(request:Request) {
       return json({ok:true,state:matches.length>1?'ambiguous':match?'unique':'none',
         suggestion:matches.length===1&&match&&!('reserved' in match&&match.reserved)?{id:match.id,kind:match.kind}:null});
     }
-    if(action==='create_document'||action==='confirm_document'){
-      if(!kinds.includes(String(input.kind)))return json({error:'Ungültige Belegart.'},400);
+    if(action==='create_document'||action==='confirm_document'||action==='manual_b2b_evidence'){
+      const b2bEvidence=action==='manual_b2b_evidence';
+      if(b2bEvidence){
+        if(write.identity.role!=='owner')return json({error:'Nur der Owner darf B2B-Nachweise hinterlegen.'},403);
+        if(!multipart||!uuid(input.orderId)||!['invoice','payment','delivery','refund'].includes(String(input.purpose))
+          ||!(input.file instanceof File)||!input.file.size)return json({error:'Auftrag, Nachweis und Originaldatei erforderlich.'},400);
+      }else if(!kinds.includes(String(input.kind)))return json({error:'Ungültige Belegart.'},400);
       let fields:ReturnType<typeof metadata>;
       try{fields=metadata(input);}catch(error){return metadataError(error);}
       if (action==='confirm_document') {
@@ -383,7 +388,7 @@ export async function POST(request:Request) {
       const file=input.file;
       let storage_path:string|null=null,file_sha256:string|null=null,mime_type:string|null=null,byte_size:number|null=null;
       if(file instanceof File&&file.size){
-        if(!multipart||file.size>fileLimit||input.kind==='stripe_receipt')return json({error:'Datei nicht zugelassen.'},400);
+        if(!multipart||file.size>fileLimit||(!b2bEvidence&&input.kind==='stripe_receipt'))return json({error:'Datei nicht zugelassen.'},400);
         const bytes=Buffer.from(await file.arrayBuffer()),type=fileType(bytes);
         if(!type||type[0]!==file.type)return json({error:'Nur gültige PDF-, JPG- und PNG-Dateien.'},400);
         [mime_type]=type;
@@ -394,8 +399,11 @@ export async function POST(request:Request) {
         if(upload.error)return json({error:'Das Original konnte nicht gespeichert werden. Bitte erneut versuchen.'},503);
       }
       const external_reference=typeof input.externalReference==='string'?input.externalReference.trim():null;
-      const saved=await admin.rpc('admin_accounting_document_v1',{p_actor:actor,p_action:'create',
-        p:{...fields,id,kind:input.kind,storage_path,file_sha256,mime_type,byte_size,external_reference}});
+      const document={...fields,id,storage_path,file_sha256,mime_type,byte_size,external_reference};
+      const saved=b2bEvidence
+        ? await admin.rpc('admin_create_manual_b2b_evidence',{
+          p_actor:actor,p_order:input.orderId,p_purpose:input.purpose,p_document:document})
+        : await admin.rpc('admin_accounting_document_v1',{p_actor:actor,p_action:'create',p:{...document,kind:input.kind}});
       if(saved.error){
         // Only remove a private upload on a definitive database rejection. A
         // lost response may conceal a committed record.

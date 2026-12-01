@@ -97,8 +97,9 @@ test("manual B2B intake reuses orders and fails closed for release, shipping and
 });
 const routeSource = readFileSync(new URL("../app/api/admin/b2b/orders/route.ts",import.meta.url),"utf8");
 test("owner request uses the existing tax calculator and refuses viewer, forged origin and non-domestic input",async()=>{
-  const [{default:ts},{default:vm},authModel,tax,jurisdiction] = await Promise.all([
-    import("typescript"),import("node:vm"),import("../lib/adminPortalModel.ts"),import("../lib/tax.ts"),import("../lib/taxJurisdiction.ts")
+  const [{default:ts},{default:vm},authModel,tax,jurisdiction,orderState] = await Promise.all([
+    import("typescript"),import("node:vm"),import("../lib/adminPortalModel.ts"),import("../lib/tax.ts"),import("../lib/taxJurisdiction.ts"),
+    import("../lib/manualB2bOrderState.ts"),
   ]);
   let role = "viewer";
   const rpcCalls = [];
@@ -118,6 +119,7 @@ test("owner request uses the existing tax calculator and refuses viewer, forged 
       if(name.includes("adminPortalModel"))return authModel;
       if(name.includes("taxJurisdiction"))return jurisdiction;
       if(name.includes("tax.ts"))return tax;
+      if(name.includes("manualB2bOrderState"))return orderState;
       throw new Error(name);
     },
   });
