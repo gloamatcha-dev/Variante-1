@@ -24,9 +24,14 @@ test('draft uses integer 500 g quantities and stores no caller tax decision', ()
 
 test('protected draft endpoint accepts the same concurrent retry and refuses changed terms', async () => {
   const rows = new Map();
+  const customers = [{ user_id: input.customerId, company_name: 'Musterbetrieb GmbH' }];
   let allowed = false;
   let writesEnabled = false;
-  const admin = { from: () => ({
+  const admin = { async rpc(name, args) {
+    assert.equal(name, 'manual_b2b_verified_customers_v1');
+    assert.equal(args.actor, 'operator');
+    return { data: customers };
+  }, from: () => ({
     insert: row => ({ select: () => ({ async single() {
       if (!writesEnabled) return { error: { code: '55000', message: 'release_writes_disabled' } };
       if (rows.has(row.id)) return { error: { code: '23505' } };
@@ -58,8 +63,12 @@ test('protected draft endpoint accepts the same concurrent retry and refuses cha
     'https://local.invalid/api/admin/b2b/offers', { method: 'POST', headers: { origin }, body: JSON.stringify(body) },
   ));
   assert.equal((await call(input)).status, 403);
+  assert.equal((await call({ action: 'customers' })).status, 403);
   allowed = true;
   assert.equal((await call(input, 'https://other.invalid')).status, 403);
+  assert.deepEqual(await (await call({ action: 'customers' })).json(), { customers });
+  customers.length = 0;
+  assert.deepEqual(await (await call({ action: 'customers' })).json(), { customers: [] });
   assert.equal((await call(input)).status, 503);
   assert.equal(rows.size, 0);
   writesEnabled = true;

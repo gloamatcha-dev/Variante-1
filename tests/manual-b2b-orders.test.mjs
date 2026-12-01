@@ -12,6 +12,7 @@ const customer = "10000000-0000-4000-8000-000000000003";
 const order = "10000000-0000-4000-8000-000000000004";
 const variant = "10000000-0000-4000-8000-000000000005";
 const second = "10000000-0000-4000-8000-000000000006";
+const packed = "10000000-0000-4000-8000-000000000007";
 const sqlLiteral = value => "'" + String(value).replaceAll("'","''") + "'";
 
 test("manual B2B intake reuses orders and fails closed for release, shipping and role", {skip:!postgres||!cluster}, () => {
@@ -56,12 +57,16 @@ test("manual B2B intake reuses orders and fails closed for release, shipping and
     alter table public.order_items add column tax_category text,add column line_total_tax_cents int,
       add constraint effective_gross check(line_total_tax_cents is not null and line_total_net_cents+line_total_tax_cents=line_total_gross_cents);
     alter table public.product_variants add column tax_category text;
+    create table public.inventory_items(id uuid primary key,sku text not null,name text not null,is_active boolean,current_quantity int);
+    create table public.inventory_movements(item_id uuid);
+    insert into public.inventory_items values('${packed}','GLOA-MATCHA-B2B-500G','Matcha 500 g',true,0);
     with p as (insert into public.products(slug,name,is_active) values('matcha','Matcha',true) returning id)
       insert into public.product_variants(id,product_id,sku,label,price_gross_cents,is_active,tax_category)
       select '${variant}',id,'GLOA-MATCHA-30G','30 g',1499,true,'matcha_reduced_de' from p;
   `;
   const result=sql(setup,migration("004_orders.sql"),migration("007_product_catalog.sql"),later,
-    migration("20261126192326_manual_b2b_orders.sql"));
+    migration("20261126192326_manual_b2b_orders.sql"),
+    migration("20261201211028_manual_b2b_existing_500g_inventory.sql"));
   assert.doesNotMatch(result.stderr.split(/\r?\n/).filter(line=>/ERROR|CONTEXT|LINE [0-9]/.test(line)).join("\n"),/ERROR/);
   const address={country:"DE",street:"Test 1",city:"Berlin",postalCode:"10115"};
   const body={customer,source:"email",payment:"bank",delivery:"personal",reference:"MAIL-101",
@@ -74,9 +79,16 @@ test("manual B2B intake reuses orders and fails closed for release, shipping and
   check(action(owner,order,"create",body),new RegExp(order));
   check(action(owner,order,"create",body),new RegExp(order));
   assert.match(sql(action(owner,second,"create",body)).stderr,/orders_manual_b2b_reference/);
-  check(action(owner,second,"create",{...body,reference:"PERSON-101",source:"in_person",payment:"cash"}),new RegExp(second));
+  const packedLine={variant:packed,quantity:3,unit:6123,rate:7,unit_net:5722,line_net:17167};
+  const wholesale={...body,reference:"PERSON-101",source:"in_person",payment:"cash",lines:[...body.lines,packedLine]};
+  assert.match(sql(action(owner,second,"create",{...wholesale,lines:[{...packedLine,unit:null}]})).stderr,/manual_b2b_unknown_product_or_tax/);
+  check(action(owner,second,"create",wholesale),new RegExp(second));
+  check(action(owner,second,"create",wholesale),new RegExp(second));
+  check("select product_reference||':'||sku||':'||unit_price_gross_cents||':'||quantity from public.order_items where sku='GLOA-MATCHA-B2B-500G';",
+    new RegExp(packed+":GLOA-MATCHA-B2B-500G:6123:3"));
+  check("select current_quantity::text||':'||(select count(*) from public.inventory_movements) from public.inventory_items;",/= "0:0"/);
   check("select payment_status||':'||total_gross_cents||':'||(checkout_attempt_id is null)::text from public.orders;",/pending:2400:true/);
-  check("select count(*)::text from public.order_items;",/ = "2"/);
+  check("select count(*)::text from public.order_items;",/ = "3"/);
   check(action(owner,order,"confirm"),new RegExp(order));
   assert.match(sql(`update public.orders set fulfillment_status='shipped' where id='${order}';`).stderr,/orders_manual_b2b_unreleased/);
   assert.match(sql(`update public.orders set payment_status='paid' where id='${order}';`).stderr,/orders_manual_b2b_unreleased/);
@@ -92,13 +104,15 @@ test("owner request uses the existing tax calculator and refuses viewer, forged 
   const rpcCalls = [];
   const result = {data:[{id:variant,sku:"GLOA-MATCHA-30G",price_gross_cents:1499,tax_category:"matcha_reduced_de"}],error:null};
   const productQuery = {select:()=>productQuery,eq:()=>productQuery,in:async()=>result};
+  const inventoryQuery = {select:()=>inventoryQuery,eq:()=>inventoryQuery,in:()=>inventoryQuery,
+    maybeSingle:async()=>({data:{id:packed,sku:"GLOA-MATCHA-B2B-500G"},error:null})};
   const exports = {};
   vm.runInNewContext(ts.transpileModule(routeSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{
     exports,Response,TextDecoder,URL,require(name){
       if(name.includes("adminActionRoute"))return {requireAdminIdentity:async()=>role==="viewer"
         ? {ok:false,response:new Response(null,{status:403})}
         : {ok:true,identity:{role},session:{userId:owner}}};
-      if(name.includes("supabaseAdmin"))return {getSupabaseAdmin:()=>({from:()=>productQuery,rpc:async(name,args)=>{
+      if(name.includes("supabaseAdmin"))return {getSupabaseAdmin:()=>({from:table=>table==="inventory_items"?inventoryQuery:productQuery,rpc:async(name,args)=>{
         rpcCalls.push({name,args});return {data:order,error:null};
       }})};
       if(name.includes("adminPortalModel"))return authModel;
@@ -123,4 +137,11 @@ test("owner request uses the existing tax calculator and refuses viewer, forged 
   assert.equal(rpcCalls[0].name,"admin_manual_b2b_order_v1");
   assert.equal(rpcCalls[0].args.payload.lines[0].line_net,2243);
   assert.equal(rpcCalls[0].args.payload.lines[0].rate,7);
+  const lines=[...input.lines,{variant:packed,quantity:3}];
+  assert.equal((await exports.POST(request({...input,lines}))).status,400);
+  assert.equal(rpcCalls.length,1);
+  lines[1].unit=6123;
+  assert.equal((await exports.POST(request({...input,lines}))).status,200);
+  assert.equal(rpcCalls[1].args.payload.lines[1].unit,6123);
+  assert.equal(rpcCalls[1].args.payload.lines[1].rate,7);
 });

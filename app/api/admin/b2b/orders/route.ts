@@ -10,6 +10,7 @@ const text = (value: unknown, limit: number) =>
   typeof value === "string" && value.trim().length > 0 && value.trim().length <= limit ? value.trim() : null;
 const int = (value: unknown, min: number, max: number): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+const manualPackSku = "GLOA-MATCHA-B2B-500G";
 
 function address(value: unknown) {
   if (!value || typeof value !== "object") return null;
@@ -43,15 +44,19 @@ export async function POST(request: Request) {
   if (!db) return json({error: "Bestellverwaltung nicht verfügbar."}, 503);
   const canWrite = identity.identity.role === "owner";
   if (body.action === "list") {
-    const [orders, customers, catalog] = await Promise.all([
+    const [orders, customers, catalog, manualPack] = await Promise.all([
       db.from("orders").select("id,order_number,status,total_gross_cents,manual_b2b,customer_snapshot").not("manual_b2b","is",null)
         .order("created_at",{ascending:false}).limit(100),
       canWrite ? db.rpc("manual_b2b_verified_customers_v1",{actor:identity.session.userId}) : { data: [], error: null },
       canWrite ? db.from("product_variants").select("id,sku,label,price_gross_cents,products!inner(name)")
-        .eq("is_active",true).eq("products.is_active",true).not("tax_category","is",null).not("price_gross_cents","is",null).limit(250)
+        .eq("is_active",true).eq("products.is_active",true).not("tax_category","is",null)
+        .not("price_gross_cents","is",null).neq("sku",manualPackSku).limit(250)
         : { data: [], error: null },
+      canWrite ? db.from("inventory_items").select("id,sku,name").eq("sku",manualPackSku).eq("is_active",true).maybeSingle()
+        : { data: null, error: null },
     ]);
-    if(orders.error || customers.error || catalog.error) return json({error:"Bestelldaten konnten nicht geladen werden."},503);
+    if(orders.error || customers.error || catalog.error || manualPack.error)
+      return json({error:"Bestelldaten konnten nicht geladen werden."},503);
     const listed = orders.data ?? [];
     const totals = listed.length ? await db.rpc("read_manual_b2b_payment_totals_v1",{ids:listed.map(order=>order.id)})
       : {data:[],error:null};
@@ -60,7 +65,8 @@ export async function POST(request: Request) {
     if ([...received.values()].some(value=>!Number.isSafeInteger(value)||value<0))
       return json({error:"Zahlungsst?nde nicht verf?gbar."},503);
     return json({canWrite, orders:listed.map(order=>({...order,received_cents:received.get(order.id)??0})),
-      customers:customers.data, catalog:catalog.data});
+      customers:customers.data, catalog:[...(catalog.data ?? []), ...(manualPack.data
+        ? [{id:manualPack.data.id,sku:manualPack.data.sku,label:manualPack.data.name,price_gross_cents:null}] : [])]});
   }
   if (!canWrite) return json({error:"Nur der Owner darf manuelle Aufträge bearbeiten."},403);
   if (body.action === "find_customer") {
@@ -166,9 +172,21 @@ export async function POST(request: Request) {
     const result = await db.from("product_variants")
       .select("id,sku,price_gross_cents,tax_category,products!inner(slug)").eq("is_active",true).eq("products.is_active",true).in("id",ids);
     if (result.error) return json({error:"Produktdaten konnten nicht geladen werden."},503);
-    const variants = new Map((result.data ?? []).map(row=>[row.id,row]));
+    const variants = new Map<string,{id:string;sku:string;price_gross_cents:number|null;tax_category:string|null}>(
+      (result.data ?? []).filter(row=>row.sku!==manualPackSku).map(row=>[row.id,row]));
+    const missing = ids.filter(id=>!variants.has(id));
+    if(missing.length){
+      const pack = await db.from("inventory_items").select("id,sku").eq("sku",manualPackSku).eq("is_active",true).in("id",missing).maybeSingle();
+      if(pack.error) return json({error:"Produktdaten konnten nicht geladen werden."},503);
+      const packedItem = pack.data;
+      if(packedItem){
+        if(items.find(item=>item.variant===packedItem.id)?.unit===undefined)
+          return json({error:"Bitte den vereinbarten Stückpreis für den 500-g-Beutel eingeben."},400);
+        variants.set(packedItem.id,{...packedItem,price_gross_cents:null,tax_category:"matcha_reduced_de"});
+      }
+    }
     const priced = items.flatMap(item=>{
-      const row = variants.get(item.variant);
+      const row = variants.get(String(item.variant));
       const unit = item.unit ?? row?.price_gross_cents;
       if (!row || !int(unit,1,100000) || !int(item.quantity,1,1000)) return [];
       return [{variantId:row.id, sku:row.sku, productSlug:"", catalogTaxCategory:row.tax_category,

@@ -4,13 +4,18 @@ export function parseB2bOfferId(value: unknown) {
   return typeof value === "string" && uuid.test(value) ? value.toLowerCase() : null;
 }
 
-export function parseB2bOfferTerms(id: unknown, packCount: unknown, netUnitCents: unknown) {
-  if (typeof id !== 'string' || !uuid.test(id) ||
-      typeof packCount !== 'number' || !Number.isInteger(packCount) || packCount < 1 || packCount > 100000 ||
+export function parseB2bOfferAmounts(packCount: unknown, netUnitCents: unknown) {
+  if (typeof packCount !== 'number' || !Number.isInteger(packCount) || packCount < 1 || packCount > 100000 ||
       typeof netUnitCents !== 'number' || !Number.isInteger(netUnitCents) || netUnitCents < 1 || netUnitCents > 10000000) {
     return null;
   }
-  return { id: id.toLowerCase(), pack_count: packCount, net_unit_cents: netUnitCents };
+  return { pack_count: packCount, net_unit_cents: netUnitCents };
+}
+
+export function parseB2bOfferTerms(id: unknown, packCount: unknown, netUnitCents: unknown) {
+  const parsedId = parseB2bOfferId(id);
+  const amounts = parseB2bOfferAmounts(packCount, netUnitCents);
+  return parsedId && amounts ? { id: parsedId, ...amounts } : null;
 }
 
 export function parseB2bOfferDraft(input: unknown) {

@@ -3,7 +3,7 @@
 import {useEffect, useRef, useState, type FormEvent} from "react";
 import {portalRequest} from "./AdminPortalShared";
 
-type Catalog = {id:string;sku:string;label:string;price_gross_cents:number};
+type Catalog = {id:string;sku:string;label:string;price_gross_cents:number|null};
 type Order = {id:string;order_number:string;status:string;total_gross_cents:number;received_cents:number;
   customer_snapshot:{company:string};manual_b2b:{reference:string;payment:string}};
 type Data = {canWrite:boolean;orders:Order[];customers:{user_id:string;company_name:string}[];catalog:Catalog[]};
@@ -27,6 +27,7 @@ export function AdminManualB2bOrders() {
   const [data,setData] = useState<Data|null>(null);
   const [open,setOpen] = useState(false);
   const [positions,setPositions] = useState([0]);
+  const [selectedVariants,setSelectedVariants] = useState<Record<number,string>>({});
   const [busy,setBusy] = useState(false);
   const [notice,setNotice] = useState("");
   const operation = useRef<string|null>(null);
@@ -54,7 +55,7 @@ export function AdminManualB2bOrders() {
     setNotice("");
     try {
       await portalRequest("/api/admin/b2b/orders",{action,id,...fields});
-      if(action==="create"){operation.current=null;setOpen(false);setPositions([0]);setSelectedCustomer("");}
+      if(action==="create"){operation.current=null;setOpen(false);setPositions([0]);setSelectedVariants({});setSelectedCustomer("");}
       if(action==="record_payment"){paymentOperation.current=null;setPaymentFor(null);}
       if(action==="record_delivery"){deliveryOperation.current=null;await loadDeliveries(id);}
       await load();
@@ -144,28 +145,33 @@ export function AdminManualB2bOrders() {
   return <section className="admin-data-card" aria-label="Manuelle B2B-Bestellungen">
     <h3>Bestellungen</h3>
     {notice&&<p role="status">{notice}</p>}
-    {data?.canWrite&&<button type="button" disabled={busy} onClick={()=>setOpen(!open)}>
+    {data?.canWrite&&<button type="button" disabled={busy} onClick={()=>{setOpen(!open);setSelectedVariants({});}}>
       {open?"Formular schließen":"+ Manuelle Bestellung erstellen"}
     </button>}
-    {open&&data?.canWrite&&<form className="portal-form" onSubmit={submit}>
-      <fieldset disabled={busy}>
-        <p>Manueller Auftrag für Deutschland in EUR. Ohne Bestandszusage. Der Entwurf erfasst keinen Zahlungseingang und veranlasst keine Lieferung.</p>
+    {open&&data?.canWrite&&<form className="portal-form manual-b2b-form" onSubmit={submit}>
+      <fieldset className="manual-b2b-fields" disabled={busy}>
+        <p className="manual-b2b-wide portal-note">Entwurf für Deutschland in EUR, ohne Bestandszusage, Zahlungsbuchung oder Lieferung.</p>
+        <fieldset className="manual-b2b-wide manual-b2b-pair">
+        <legend>Kundendaten</legend>
         <label>Geschäftskunde<select name="customer" required value={selectedCustomer} onChange={event=>setSelectedCustomer(event.target.value)}>
           <option value="">Konto auswählen</option>
           {data.customers.map(customer=><option key={customer.user_id} value={customer.user_id}>{customer.company_name}</option>)}
           {foundCustomer&&!data.customers.some(customer=>customer.user_id===foundCustomer.user_id)&&
             <option value={foundCustomer.user_id}>{foundCustomer.company_name}</option>}
         </select></label>
-        <p>Die vertretungsberechtigte Person registriert das Geschäftskonto selbst und bestätigt ihre E-Mail-Adresse.</p>
-        <p><a href="/account?type=business" target="_blank" rel="noopener noreferrer">Bestehende Geschäftsregistrierung öffnen</a></p>
+        <div className="manual-b2b-lookup">
         <label>Registrierte E-Mail-Adresse für die Kontosuche<input type="email" maxLength={254} value={customerEmail}
           onChange={event=>setCustomerEmail(event.target.value)}/></label>
         <button type="button" disabled={!customerEmail.trim()} onClick={()=>void findCustomer()}>Bestätigtes Konto übernehmen</button>
+        </div>
+        {!data.customers.length&&!foundCustomer&&<p className="manual-b2b-wide portal-note">Keine bestätigten Geschäftskonten verfügbar.</p>}
         <label>Ansprechpartner<input name="contact" maxLength={120} required /></label>
         <label>E-Mail<input name="email" type="email" maxLength={254} required /></label>
-        <label>Bestelldatum<input name="orderedOn" type="date" required /></label>
-        <label>Kundenreferenz<input name="reference" maxLength={120} required /></label>
-        <label>Bestellquelle<select name="source">
+        <p className="manual-b2b-wide portal-note">Die vertretungsberechtigte Person registriert das Geschäftskonto selbst und bestätigt ihre E-Mail-Adresse. <a href="/account?type=business" target="_blank" rel="noopener noreferrer">Geschäftsregistrierung öffnen</a></p>
+        </fieldset>
+        <label className="manual-b2b-order-detail">Bestelldatum<input name="orderedOn" type="date" required /></label>
+        <label className="manual-b2b-order-detail">Kundenreferenz<input name="reference" maxLength={120} required /></label>
+        <label className="manual-b2b-order-detail">Bestellquelle<select name="source">
           <option value="email">E-Mail</option><option value="phone">Telefon</option>
           <option value="in_person">Persönlich</option><option value="other">Sonstige</option>
         </select></label>
@@ -174,23 +180,30 @@ export function AdminManualB2bOrders() {
         <label>Vorgesehene Lieferart<select name="delivery"><option value="personal">Persönliche Lieferung</option>
           <option value="pickup">Abholung</option><option value="carrier">Transportdienstleister</option></select></label>
         {[["billing","Rechnungsadresse"],["shipping","Lieferadresse"]].map(([prefix,title])=>
-          <fieldset key={prefix}><legend>{title}</legend>
-            <label>Straße und Hausnummer<input name={prefix+"Street"} required maxLength={160}/></label>
+          <fieldset className="manual-b2b-pair" key={prefix}><legend>{title}</legend>
+            <label className="manual-b2b-wide">Straße und Hausnummer<input name={prefix+"Street"} required maxLength={160}/></label>
             <label>Postleitzahl<input name={prefix+"Zip"} required pattern="[0-9]{5}"/></label>
             <label>Ort<input name={prefix+"City"} required maxLength={100}/></label>
           </fieldset>)}
-        {positions.map(key=><fieldset key={key}><legend>Produktposition</legend>
-          <label>Produkt<select name={"variant"+key} required defaultValue=""><option value="">Produkt auswählen</option>
-            {data.catalog.map(item=><option key={item.id} value={item.id}>{item.sku} · {item.label} · {euro.format(item.price_gross_cents/100)}</option>)}
+        {positions.map((key,index)=><fieldset className="manual-b2b-wide manual-b2b-position" key={key}><legend>Produktposition {index+1}</legend>
+          <label>Produkt<select name={"variant"+key} required value={selectedVariants[key]??""}
+            onChange={event=>setSelectedVariants({...selectedVariants,[key]:event.target.value})}><option value="">Produkt auswählen</option>
+            {data.catalog.map(item=><option key={item.id} value={item.id}>{item.label} · {item.price_gross_cents===null
+              ? "Individueller Preis" : euro.format(item.price_gross_cents/100)}</option>)}
           </select></label>
           <label>Menge<input name={"quantity"+key} type="number" defaultValue={1} min={1} max={1000} required/></label>
-          <label>Vereinbarter Stückpreis brutto (EUR)<input name={"unit"+key} inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?"/></label>
+          <label>Vereinbarter Stückpreis brutto (EUR)<input name={"unit"+key} inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?"
+            required={data.catalog.some(item=>item.id===selectedVariants[key]&&item.price_gross_cents===null)}/></label>
           {positions.length>1&&<button type="button" onClick={()=>setPositions(list=>list.filter(item=>item!==key))}>Position entfernen</button>}
         </fieldset>)}
-        <button type="button" disabled={positions.length>=20} onClick={()=>setPositions(list=>[...list,Math.max(...list)+1])}>Position hinzufügen</button>
+        <div className="manual-b2b-wide"><button type="button" disabled={positions.length>=20} onClick={()=>{
+          const next=Math.max(...positions)+1;
+          setSelectedVariants(current=>({...current,[next]:""}));
+          setPositions([...positions,next]);
+        }}>Position hinzufügen</button></div>
         <label>Lieferkosten brutto (EUR)<input name="shippingGross" defaultValue="0,00" inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" required/></label>
         <label>Interne Notiz<textarea name="note" maxLength={500}/></label>
-        <button type="submit">Entwurf speichern</button>
+        <div className="manual-b2b-wide"><button type="submit">Entwurf speichern</button></div>
       </fieldset>
     </form>}
     {!!data?.orders.length&&<ul>{data.orders.map(order=><li key={order.id}>

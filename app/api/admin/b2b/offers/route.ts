@@ -18,6 +18,13 @@ export async function POST(request: Request) {
   if (!admin) return json({ error: 'Angebotsentwürfe sind nicht verfügbar.' }, 503);
 
   const body = gate.context.body as { action?: unknown } | null;
+  if (body?.action === 'customers') {
+    const { data, error } = await admin.rpc('manual_b2b_verified_customers_v1', {
+      actor: gate.context.identity.userId,
+    });
+    if (error) return json({ error: 'Geschäftskonten konnten nicht geladen werden.' }, 503);
+    return json({ customers: data ?? [] });
+  }
   const inactive = () => json({ error: 'Angebotsaktionen sind noch nicht freigegeben.' }, 503);
   if (body?.action === 'revise') {
     const input = body as Record<string, unknown>;

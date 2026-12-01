@@ -27,7 +27,7 @@ test('confirmed registrations qualify and accepted offer links preserve the exis
     create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_user_meta_data jsonb);
     create function auth.uid() returns uuid language sql as $$select null::uuid$$;
     create table public.admin_users(user_id uuid primary key,role text,is_active boolean);
-    insert into public.admin_users values('${id(1)}','owner',true),('${id(2)}','viewer',true);
+    insert into public.admin_users values('${id(1)}','owner',true),('${id(2)}','viewer',true),('${id(6)}','admin',true);
     create table public.audit(action text);
     create function public.record_admin_activity(uuid,text,text,text,text,text,uuid,jsonb) returns uuid language sql as $$
       insert into public.audit values($3);select $7
@@ -41,7 +41,8 @@ test('confirmed registrations qualify and accepted offer links preserve the exis
     create table public.b2b_offer_checkout_links(draft_id uuid,version int,request_id uuid);
     create table public.checkout_attempts(id uuid,request_id uuid,user_id uuid);
     create table public.b2b_supply_agreements(id uuid,checkout_attempt_id uuid,user_id uuid,status text,started_at timestamptz,ended_at timestamptz);
-  `,read('20261126195749_manual_b2b_references_and_verified_customers.sql'));
+  `,read('20261126195749_manual_b2b_references_and_verified_customers.sql'),
+    read('20261201211028_manual_b2b_existing_500g_inventory.sql'));
   const signup=(n,email,approved,confirmed)=>run(`insert into auth.users values('${id(n)}','${email}',${confirmed?'now()':'null'},
     '{"customer_type":"business","company_name":"Fixture ${n}","accept_terms":true,"confirm_company_auth":${approved}}');`);
   signup(3,'owner-of-firm@example.invalid',true,false);
@@ -49,6 +50,7 @@ test('confirmed registrations qualify and accepted offer links preserve the exis
   signup(5,'unverified@example.invalid',false,true);
   const lookup=actor=>`select count(*)::text from public.manual_b2b_verified_customers_v1('${actor}','OWNER-OF-FIRM@example.invalid');`;
   assert.match(run(lookup(id(1))),/ = "0"/);
+  assert.match(run(lookup(id(6))),/ = "0"/);
   assert.match(sql(lookup(id(2))).stderr,/manual_b2b_forbidden/);
   const addOrder=(n,c)=>`insert into public.orders(id,customer_type,customer_snapshot,shipping_address_snapshot,billing_address_snapshot,manual_b2b)
     values('${id(n)}','business','{}','{}','{}','{"customer":"${id(c)}"}');`;
@@ -56,6 +58,7 @@ test('confirmed registrations qualify and accepted offer links preserve the exis
   assert.match(sql(addOrder(20,5)).stderr,/manual_b2b_customer_unverified/);
   run(`update auth.users set email_confirmed_at=now() where id='${id(3)}';`);
   assert.match(run(lookup(id(1))),/ = "1"/);
+  assert.match(run(lookup(id(6))),/ = "1"/);
   run(addOrder(20,3),addOrder(21,3),addOrder(22,4));
   run(`
     insert into public.b2b_offer_drafts values('${id(10)}','${id(3)}');
