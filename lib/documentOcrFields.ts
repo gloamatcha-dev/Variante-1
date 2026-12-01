@@ -310,8 +310,23 @@ export function analyzeDocumentOcr(source:string) {
   const goods = read(rx.goodsNet,signed), shipping = read(rx.shippingNet,signed);
   const combinedNet = goods.value !== undefined && shipping.value !== undefined && goods.value >= 0 && shipping.value >= 0
     ? goods.value + shipping.value : undefined;
+  // A total-rate comparison alone can reject item-rounded invoices. Use
+  // item evidence only when every parsed line has the stated rate and the
+  // quantity/rate/amount rows add up to the exact printed goods subtotal.
+  const itemAmounts = source.split(/\r?\n/).flatMap(line=>{
+    const row=/^.+?\t+\d+(?:[.,]\d+)?\t+(\d{1,2}(?:[.,]\d{1,2})?)\s*%\s+(.+)$/.exec(line);
+    if(!row)return [];
+    return [{rate:Number(row[1].replace(',','.')),net:storedAmount(row[2])}];
+  });
+  const statedRate=Number(rates[0]);
+  const allItemsMatch=itemAmounts.length>1&&itemAmounts.every(row=>row.rate===statedRate&&row.net!==undefined)&&
+    itemAmounts.reduce((sum,row)=>sum+(row.net??0),0)===goods.value;
+  const itemRoundedTax=allItemsMatch&&shipping.value!==undefined
+    ? itemAmounts.reduce((sum,row)=>sum+Math.round(row.net!*statedRate/100),0)+Math.round(shipping.value*statedRate/100)
+    : undefined;
   const grossFromComponents = combinedNet !== undefined && tax !== undefined && rates.length===1 &&
-    Math.abs(Math.round(combinedNet*Number(rates[0])/100)-tax)<=1 && payable.value === combinedNet + tax &&
+    (Math.abs(Math.round(combinedNet*statedRate/100)-tax)<=1 ||
+      (itemRoundedTax!==undefined&&Math.abs(itemRoundedTax-tax)<=1)) && payable.value === combinedNet + tax &&
     payable.source !== undefined && /^Gesamt(?=\s|:|$)/i.test(payable.source);
   const netValue = grossFromComponents && !candidates(rx.net).length ? combinedNet : net.value ?? (!candidates(rx.net).length
     ? table.groups.length ? grouped('net') : baseNet??breakdown.value?.net : undefined);

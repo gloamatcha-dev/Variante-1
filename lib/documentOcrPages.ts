@@ -1,5 +1,18 @@
 import { analyzeDocumentOcr, orderOverview } from './documentOcrFields.ts';
 
+function documentHeadings(page:string):number {
+  const lines=page.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+  return lines.filter((line,index)=>{
+    if(!/^(?:Rechnung|Invoice|Tax invoice|Kassenbon|Quittung|Receipt)\s*[:.]?$/i.test(line))return false;
+    // A wrapped sentence can end with the document noun alone, including
+    // punctuation. Keep standalone headings as a separate boundary signal.
+    const previous=lines[index-1]??'';
+    const sentenceContinuation=line.endsWith('.')&&/^\p{Lu}/u.test(previous)&&
+      previous.split(/\s+/).length>=6&&/\b(?:diese[rmns]?|die|der|das|this|the)$/i.test(previous);
+    return !sentenceContinuation;
+  }).length;
+}
+
 export function reviewDocumentPages(pages: string[]) {
   const source = pages.join('\n\n');
   const single = () => ({...analyzeDocumentOcr(source), source, pageCount: pages.length, batch: 'single' as const, documents: []});
@@ -27,7 +40,7 @@ export function reviewDocumentPages(pages: string[]) {
   for (const [index, page] of pages.entries()) {
     const review = analyzeDocumentOcr(page);
     if (review.identities.length > 1 ||
-        (page.match(/^\s*(?:Rechnung|Invoice|Tax invoice|Kassenbon|Receipt)\s*[:.]?\s*$/gim)??[]).length > 1) {
+        documentHeadings(page) > 1) {
       return blocked([]);
     }
     if (pages.length === 1) return single();

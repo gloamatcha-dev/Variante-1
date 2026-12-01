@@ -510,3 +510,24 @@ test('invoice net includes separately stated freight only with an agreeing tax a
   assert.ok(result.context.some(fact=>fact.label==='Versand netto'&&fact.value.startsWith('9,20')));
   assert.equal(analyzeDocumentOcr(text.replace('34,94','34,95')).fields.netCents,undefined);
 });
+
+test('one itemized invoice accepts its stated totals and a wrapped document noun',()=>{
+  const header=['Rechnung','Beispiel Druck GmbH','Rechnungsnummer: PRINT-204',
+    'Rechnungsdatum: 2026-10-25','Bestellnummer: JOB-91','Rechnungsadresse: Beispielkunde AG'];
+  const items=Array.from({length:7},(_,i)=>'Artikel '+(i+1)+'\t1\t19% 1,03 €');
+  const footer=['Zwischensumme (exkl. MwSt.)\t7,21 €','Versandkosten (exkl. MwSt.)\t0,00 €',
+    '19% Gesamtbetrag MwSt.\t1,39 €','Gesamt\t8,60 €'];
+  const note=['Bitte verwenden Sie die Auftragsnummer ausschließlich für Fragen zu dieser','Rechnung.'];
+  const page=[...header,...items,...footer,...note].join('\n');
+  const review=reviewDocumentPages([page]);
+  assert.equal(review.batch,'single');
+  assert.equal(review.documents.length,0);
+  assert.deepEqual(review.fields,{
+    invoiceNumber:'PRINT-204',issuer:'Beispiel Druck GmbH',issuedOn:'2026-10-25',
+    currency:'EUR',taxRate:'19',grossCents:860,netCents:721,taxCents:139,
+  });
+  assert.equal(reviewDocumentPages([page.replace('1,03 €','1,04 €')]).fields.grossCents,undefined);
+  assert.equal(reviewDocumentPages([page.replace('1,39 €','1,50 €').replace('8,60 €','8,71 €')]).fields.grossCents,undefined);
+  assert.equal(reviewDocumentPages([page+'\nRechnung.\nRechnungsnummer: OTHER-17']).batch,'unclear');
+  assert.equal(reviewDocumentPages([[...header,...items,...footer,'Rechnung.'].join('\n')]).batch,'unclear');
+});
